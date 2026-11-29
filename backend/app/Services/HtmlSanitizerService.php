@@ -6,11 +6,12 @@ class HtmlSanitizerService
 {
     /**
      * Whitelist tag aman sesuai FR-BE-23:
-     * p, br, b, strong, i, em, u, sub, sup, ul, ol, li, table, thead, tbody, tr, th, td, img, span
+     * p, br, b, strong, i, em, u, sub, sup, ul, ol, li, table, thead, tbody, tr, th, td, img, span,
+     * ditambah mark (sorotan), code dan pre (potongan kode program).
      */
     public static function sanitize(string $html): string
     {
-        $allowedTags = ['p', 'br', 'b', 'strong', 'i', 'em', 'u', 'sub', 'sup', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'img', 'span', 'audio'];
+        $allowedTags = ['p', 'br', 'b', 'strong', 'i', 'em', 'u', 'sub', 'sup', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'img', 'span', 'audio', 'mark', 'code', 'pre'];
         $removedTags = ['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math'];
         $document = new \DOMDocument('1.0', 'UTF-8');
         $previousErrorSetting = libxml_use_internal_errors(true);

@@ -7,10 +7,33 @@ use App\Models\JadwalUjian;
 use App\Models\JawabanSiswa;
 use App\Models\Nilai;
 use App\Models\PesertaUjian;
+use Carbon\Carbon;
 
 class PenilaianService
 {
-    public function hitungSkorSoal(string $tipe, mixed $jawaban, mixed $kunci, string|int|float $bobot): string
+    /**
+     * Bentuk baku jawaban/kunci benar-salah: 'B' atau 'S' (null bila tidak dikenali).
+     * Menerima B/S, BENAR/SALAH, TRUE/FALSE, dan 1/0 agar data lama maupun input dari tempat berbeda tetap sebanding.
+     */
+    public static function normalisasiBenarSalah(mixed $nilai): ?string
+    {
+        if (is_bool($nilai)) {
+            return $nilai ? 'B' : 'S';
+        }
+        $teks = strtoupper(trim((string) $nilai));
+
+        return match ($teks) {
+            'B', 'BENAR', 'TRUE', '1' => 'B',
+            'S', 'SALAH', 'FALSE', '0' => 'S',
+            default => null,
+        };
+    }
+
+    /**
+     * @param  int|null  $jumlahOpsi  Jumlah opsi soal (dipakai PG kompleks untuk menghitung pengecoh);
+     *                                bila null diperkirakan dari huruf opsi tertinggi pada kunci dan jawaban.
+     */
+    public function hitungSkorSoal(string $tipe, mixed $jawaban, mixed $kunci, string|int|float $bobot, ?int $jumlahOpsi = null): string
     {
         $bobotSatuan = $this->keSatuanDesimal($bobot);
         if ($bobotSatuan <= 0) {
@@ -26,16 +49,7 @@ class PenilaianService
                 return (string) $jawaban === (string) $kunci ? $this->dariSatuanDesimal($bobotSatuan) : '0.00';
 
             case 'pg_kompleks':
-                if (! is_array($jawaban) || ! is_array($kunci) || $jawaban === [] || $kunci === []) {
-                    return '0.00';
-                }
-
-                $jawabanSorted = array_values(array_unique(array_map('strval', $jawaban)));
-                $kunciSorted = array_values(array_unique(array_map('strval', $kunci)));
-                sort($jawabanSorted);
-                sort($kunciSorted);
-
-                return $jawabanSorted === $kunciSorted ? $this->dariSatuanDesimal($bobotSatuan) : '0.00';
+                return $this->dariSatuanDesimal($this->hitungPgKompleks($jawaban, $kunci, $bobotSatuan, $jumlahOpsi));
 
             case 'benar_salah':
                 if (! is_array($jawaban) || ! is_array($kunci) || $kunci === []) {
@@ -44,7 +58,8 @@ class PenilaianService
 
                 $benar = 0;
                 foreach ($kunci as $key => $expected) {
-                    if (isset($jawaban[$key]) && strtoupper((string) $jawaban[$key]) === strtoupper((string) $expected)) {
+                    $dijawab = self::normalisasiBenarSalah($jawaban[$key] ?? null);
+                    if ($dijawab !== null && $dijawab === self::normalisasiBenarSalah($expected)) {
                         $benar++;
                     }
                 }
@@ -119,7 +134,7 @@ class PenilaianService
         $jadwal = $peserta->sesiRuang->jadwalUjian;
         $soalIds = $jadwal->soal_snapshot
             ?? $jadwal->paketSoal->items()->pluck('bank_soal_id')->all();
-        $soalList = BankSoal::whereIn('id', $soalIds)->get();
+        $soalList = BankSoal::whereIn('id', $soalIds)->withCount('opsiSoal')->get();
         $bobotPerSoal = $this->bobotPerSoal($jadwal, $soalList);
         $tipeSoal = ['pg', 'pg_kompleks', 'benar_salah', 'menjodohkan', 'essay'];
         $skorPerTipe = array_fill_keys($tipeSoal, 0);
@@ -157,7 +172,8 @@ class PenilaianService
                     $tipe,
                     $jawabanRecord?->jawaban,
                     $soal->kunci,
-                    $bobot
+                    $bobot,
+                    (int) $soal->opsi_soal_count
                 ));
 
                 if ($jawabanRecord) {
@@ -188,6 +204,40 @@ class PenilaianService
         );
     }
 
+    /**
+     * Peserta yang tidak pernah memulai ujian (belum masuk atau hanya menunggu) dan sesinya sudah berakhir
+     * dinilai 0 pada rekap, tanpa membuat catatan nilai. Mengembalikan null bila peserta tidak termasuk kelompok ini.
+     *
+     * @return array{total: string, maksimal: string, nilai_akhir: string}|null
+     */
+    public function nilaiTidakMengerjakan(PesertaUjian $peserta, ?string $maksimal = null, ?Carbon $sekarang = null): ?array
+    {
+        if ($peserta->nilai !== null || ! in_array($peserta->status, ['belum_login', 'menunggu'], true)) {
+            return null;
+        }
+
+        $sesi = $peserta->sesiRuang;
+        $jadwal = $sesi?->jadwalUjian;
+        if (! $sesi || ! $jadwal) {
+            return null;
+        }
+
+        $akhir = Carbon::parse($jadwal->tanggal->format('Y-m-d').' '.$sesi->jam_akhir, 'Asia/Jakarta');
+        if (($sekarang ?? Carbon::now('Asia/Jakarta'))->lessThan($akhir)) {
+            return null;
+        }
+
+        return ['total' => '0.00', 'maksimal' => $maksimal ?? $this->maksimalJadwal($jadwal), 'nilai_akhir' => '0.00'];
+    }
+
+    public function maksimalJadwal(JadwalUjian $jadwal): string
+    {
+        $soalIds = $jadwal->soal_snapshot ?? $jadwal->paketSoal?->items()->pluck('bank_soal_id')->all() ?? [];
+        $bobot = $this->bobotPerSoal($jadwal, BankSoal::whereIn('id', $soalIds)->get());
+
+        return $this->dariSatuanDesimal(array_sum(array_map(fn (string $b): int => $this->keSatuanDesimal($b), $bobot)));
+    }
+
     public function nilaiKeSatuanDesimal(string|int|float $nilai): int
     {
         return $this->keSatuanDesimal($nilai);
@@ -215,6 +265,40 @@ class PenilaianService
         $satuan = abs($satuan);
 
         return sprintf('%s%d.%02d', $tanda, intdiv($satuan, 100), $satuan % 100);
+    }
+
+    /**
+     * Nilai sebagian PG kompleks: max(0, benar/jumlah_kunci − salah/jumlah_pengecoh) × bobot (satuan 0,01).
+     * Rumus dihitung dengan bilangan bulat: (benar×pengecoh − salah×kunci) / (kunci×pengecoh).
+     */
+    private function hitungPgKompleks(mixed $jawaban, mixed $kunci, int $bobotSatuan, ?int $jumlahOpsi): int
+    {
+        if (! is_array($jawaban) || ! is_array($kunci) || $jawaban === [] || $kunci === []) {
+            return 0;
+        }
+
+        $normal = fn (mixed $v): string => strtoupper(trim((string) $v));
+        $dipilih = array_values(array_unique(array_map($normal, $jawaban)));
+        $kunciList = array_values(array_unique(array_map($normal, $kunci)));
+
+        if ($jumlahOpsi === null) {
+            $tertinggi = 0;
+            foreach (array_merge($dipilih, $kunciList) as $label) {
+                if (preg_match('/^[A-Z]$/', $label)) {
+                    $tertinggi = max($tertinggi, ord($label) - 64);
+                }
+            }
+            $jumlahOpsi = $tertinggi;
+        }
+
+        $jumlahKunci = count($kunciList);
+        $benar = count(array_intersect($dipilih, $kunciList));
+        $salah = count($dipilih) - $benar;
+        $pengecoh = max(1, $jumlahOpsi - $jumlahKunci);
+
+        $pembilang = $benar * $pengecoh - $salah * $jumlahKunci;
+
+        return $this->hitungBagian($bobotSatuan, $pembilang, $jumlahKunci * $pengecoh);
     }
 
     private function hitungBagian(int $jumlahSatuan, int $pembilang, int $penyebut): int

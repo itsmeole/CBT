@@ -49,6 +49,21 @@ describe('RichEditor', () => {
     wrapper.unmount()
   })
 
+  it('mempertahankan sorotan dan blok kode, serta menyediakan tombolnya', async () => {
+    const wrapper = await pasang('<p>Kata <mark>penting</mark></p><pre><code>x = 1\n  y = 2</code></pre>')
+    expect(wrapper.html()).toContain('<mark>penting</mark>')
+    expect(wrapper.html()).toContain('<pre><code>')
+    const label = wrapper.findAll('button').map((b) => b.text())
+    expect(label).toEqual(expect.arrayContaining(['Sorot', 'Blok kode', 'Tabel', 'Gambar / Audio']))
+    wrapper.unmount()
+  })
+
+  it('mengubah teks berpembatas dolar tetap sebagai teks (harga bukan rumus)', async () => {
+    const wrapper = await pasang('<p>Harga $5 dan $10</p>')
+    expect(wrapper.html()).toContain('Harga $5 dan $10')
+    wrapper.unmount()
+  })
+
   it('mengembalikan string kosong untuk dokumen kosong', async () => {
     const wrapper = await pasang('<p>x</p>')
     await wrapper.setProps({ modelValue: '' })

@@ -8,6 +8,7 @@ import ConfirmDeleteModal from '@/components/ConfirmDeleteModal.vue'
 import { apiClient } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { renderMathInHtml } from '@/lib/katex'
+import { adaIsiTeksKaya, teksKayaKeHtml } from '@/lib/teksKaya'
 import { downloadFileFromApi } from '@/lib/download'
 
 const auth = useAuthStore()
@@ -67,7 +68,14 @@ const formMapelId = ref<number | null>(null)
 const formTipe = ref<TipeSoal>('pg')
 const formKonten = ref('')
 const formRubrik = ref('')
-const formOpsi = ref<{ konten: string; sisi?: 'kiri' | 'kanan'; isCorrect?: boolean; jawabanBS?: 'Benar' | 'Salah' }[]>([])
+const formKunciEssay = ref('')
+const formOpsi = ref<{ konten: string; sisi?: 'kiri' | 'kanan'; isCorrect?: boolean; jawabanBS?: 'B' | 'S' }[]>([])
+
+/** Kunci benar/salah tersimpan sebagai B/S; data lama bisa berisi BENAR/SALAH atau 1/0. */
+function bakukanBS(nilai: unknown): 'B' | 'S' {
+  const teks = String(nilai ?? '').trim().toUpperCase()
+  return ['S', 'SALAH', 'FALSE', '0'].includes(teks) ? 'S' : 'B'
+}
 const formMenjodohkan = ref<{ kiri: string; kanan: string }[]>([])
 
 // Media Upload Modal
@@ -146,8 +154,8 @@ function initOpsiForType(tipe: TipeSoal) {
     ]
   } else if (tipe === 'benar_salah') {
     formOpsi.value = [
-      { konten: 'Pernyataan 1', jawabanBS: 'Benar' },
-      { konten: 'Pernyataan 2', jawabanBS: 'Salah' }
+      { konten: 'Pernyataan 1', jawabanBS: 'B' },
+      { konten: 'Pernyataan 2', jawabanBS: 'S' }
     ]
   } else if (tipe === 'menjodohkan') {
     formMenjodohkan.value = [
@@ -166,6 +174,7 @@ function openCreateModal() {
   formTipe.value = 'pg'
   formKonten.value = ''
   formRubrik.value = ''
+  formKunciEssay.value = ''
   initOpsiForType('pg')
   showModal.value = true
 }
@@ -180,7 +189,8 @@ function openEditModal(item: SoalItem) {
   formMapelId.value = item.mapel_id
   formTipe.value = item.tipe
   formKonten.value = item.konten
-  formRubrik.value = item.rubrik || ''
+  formRubrik.value = teksKayaKeHtml(item.rubrik)
+  formKunciEssay.value = item.tipe === 'essay' && typeof item.kunci === 'string' ? teksKayaKeHtml(item.kunci) : ''
 
   if (item.tipe === 'pg') {
     const rawKunci = String(item.kunci || '').toUpperCase().trim()
@@ -221,7 +231,7 @@ function openEditModal(item: SoalItem) {
     const kunciMap = typeof item.kunci === 'object' && item.kunci !== null ? item.kunci : {}
     formOpsi.value = (item.opsi_soal || []).map((o, idx) => ({
       konten: o.konten,
-      jawabanBS: kunciMap[idx + 1] || (o.id ? kunciMap[o.id] : undefined) || 'Benar'
+      jawabanBS: bakukanBS(kunciMap[o.urutan ?? idx + 1] ?? kunciMap[idx + 1] ?? (o.id ? kunciMap[o.id] : undefined))
     }))
   } else if (item.tipe === 'menjodohkan') {
     const kiri = (item.opsi_soal || []).filter(o => o.sisi === 'kiri')
@@ -256,6 +266,31 @@ async function saveSoal() {
     errorMessage.value = 'Isi pertanyaan wajib diisi.'
     return
   }
+  if (['pg', 'pg_kompleks', 'benar_salah'].includes(formTipe.value)) {
+    const kosong = formOpsi.value.findIndex(o => !(o.konten.replace(/<[^>]*>/g, '').trim() !== '' || /<(img|audio|table)\b/i.test(o.konten)))
+    if (kosong !== -1) {
+      errorMessage.value = `${formTipe.value === 'benar_salah' ? 'Pernyataan' : 'Opsi'} ${kosong + 1} masih kosong.`
+      return
+    }
+  }
+  if (formTipe.value === 'menjodohkan') {
+    const adaIsiItem = (s: string) => s.replace(/<[^>]*>/g, '').trim() !== '' || /<(img|audio|table)\b/i.test(s)
+    const kosong = formMenjodohkan.value.findIndex(p => !adaIsiItem(p.kiri) || !adaIsiItem(p.kanan))
+    if (kosong !== -1) {
+      errorMessage.value = `Pasangan ${kosong + 1} masih kosong.`
+      return
+    }
+  }
+  if (formTipe.value === 'essay') {
+    if (!adaIsiTeksKaya(formKunciEssay.value)) {
+      errorMessage.value = 'Kunci jawaban essay wajib diisi.'
+      return
+    }
+    if (!adaIsiTeksKaya(formRubrik.value)) {
+      errorMessage.value = 'Rubrik / pedoman penilaian essay wajib diisi.'
+      return
+    }
+  }
   loading.value = true
   isSavingSoal.value = true
   errorMessage.value = ''
@@ -289,9 +324,11 @@ async function saveSoal() {
   } else if (formTipe.value === 'benar_salah') {
     payloadKunci = {}
     formOpsi.value.forEach((o, idx) => {
-      payloadKunci[idx + 1] = o.jawabanBS || 'Benar'
+      payloadKunci[idx + 1] = o.jawabanBS || 'B'
     })
     payloadOpsi = formOpsi.value.map(o => ({ konten: o.konten }))
+  } else if (formTipe.value === 'essay') {
+    payloadKunci = formKunciEssay.value.trim()
   } else if (formTipe.value === 'menjodohkan') {
     payloadKunci = {}
     formMenjodohkan.value.forEach((pair, idx) => {
@@ -654,7 +691,7 @@ onMounted(() => {
 
           <!-- Soal Content with Math KaTeX -->
           <div
-            class="prose prose-sm max-w-none text-slate-800 mb-4"
+            class="konten-soal prose prose-sm max-w-none text-slate-800 mb-4"
             dir="auto"
             v-html="renderMathInHtml(soal.konten)"
           ></div>
@@ -670,7 +707,7 @@ onMounted(() => {
                 dir="auto"
               >
                 <span class="font-bold text-slate-500 shrink-0">{{ String.fromCharCode(65 + oIdx) }}.</span>
-                <span class="flex-1" dir="auto" v-html="renderMathInHtml(opsi.konten)"></span>
+                <div class="konten-soal min-w-0 flex-1" dir="auto" v-html="renderMathInHtml(opsi.konten)"></div>
                 <span v-if="opsi.sisi" class="text-[10px] bg-slate-200 px-1 rounded ml-auto shrink-0">{{ opsi.sisi }}</span>
               </div>
             </div>
@@ -733,7 +770,7 @@ onMounted(() => {
             <!-- Live KaTeX Preview -->
             <div v-if="formKonten" class="mt-2 rounded bg-slate-50 border p-3">
               <p class="text-[10px] font-bold text-slate-400 mb-1">Pratinjau rumus:</p>
-              <div class="text-sm text-slate-800" dir="auto" v-html="renderMathInHtml(formKonten)"></div>
+              <div class="konten-soal text-sm text-slate-800" dir="auto" v-html="renderMathInHtml(formKonten)"></div>
             </div>
           </div>
 
@@ -741,43 +778,43 @@ onMounted(() => {
           <!-- 1. Pilihan Ganda -->
           <div v-if="formTipe === 'pg'" class="space-y-2">
             <label class="block text-xs font-bold text-slate-700">Opsi Jawaban (Pilih 1 kunci yang benar):</label>
-            <div v-for="(opsi, idx) in formOpsi" :key="idx" class="flex items-center gap-2">
+            <div v-for="(opsi, idx) in formOpsi" :key="idx" class="flex items-start gap-2">
               <input
                 type="radio"
                 name="kunci_pg"
                 :checked="opsi.isCorrect"
                 @change="formOpsi.forEach((o, i) => o.isCorrect = (i === idx))"
-                class="h-4 w-4 text-brand-600 shrink-0"
+                class="mt-3 h-4 w-4 text-brand-600 shrink-0"
               />
-              <span class="font-bold text-sm w-4 shrink-0">{{ String.fromCharCode(65 + idx) }}.</span>
-              <input v-model="opsi.konten" required dir="auto" placeholder="Teks opsi..." class="input !min-h-0 !py-1 text-sm flex-1" />
+              <span class="mt-2.5 font-bold text-sm w-4 shrink-0">{{ String.fromCharCode(65 + idx) }}.</span>
+              <div class="min-w-0 flex-1"><RichEditor v-model="opsi.konten" kompak placeholder="Teks opsi..." /></div>
             </div>
           </div>
 
           <!-- 2. PG Kompleks -->
           <div v-if="formTipe === 'pg_kompleks'" class="space-y-2">
             <label class="block text-xs font-bold text-slate-700">Opsi Jawaban (Centang semua kunci yang benar):</label>
-            <div v-for="(opsi, idx) in formOpsi" :key="idx" class="flex items-center gap-2">
-              <input type="checkbox" v-model="opsi.isCorrect" class="h-4 w-4 rounded text-brand-600 shrink-0" />
-              <span class="font-bold text-sm w-4 shrink-0">{{ String.fromCharCode(65 + idx) }}.</span>
-              <input v-model="opsi.konten" required dir="auto" placeholder="Teks opsi..." class="input !min-h-0 !py-1 text-sm flex-1" />
+            <div v-for="(opsi, idx) in formOpsi" :key="idx" class="flex items-start gap-2">
+              <input type="checkbox" v-model="opsi.isCorrect" class="mt-3 h-4 w-4 rounded text-brand-600 shrink-0" />
+              <span class="mt-2.5 font-bold text-sm w-4 shrink-0">{{ String.fromCharCode(65 + idx) }}.</span>
+              <div class="min-w-0 flex-1"><RichEditor v-model="opsi.konten" kompak placeholder="Teks opsi..." /></div>
             </div>
           </div>
 
           <!-- 3. Benar / Salah -->
           <div v-if="formTipe === 'benar_salah'" class="space-y-2">
             <label class="block text-xs font-bold text-slate-700">Daftar Pernyataan & Kunci:</label>
-            <div v-for="(item, idx) in formOpsi" :key="idx" class="flex items-center gap-2">
-              <span class="font-bold text-xs w-6 shrink-0">{{ idx + 1 }}.</span>
-              <input v-model="item.konten" required dir="auto" placeholder="Pernyataan..." class="input !min-h-0 !py-1 text-sm flex-1" />
-              <select v-model="item.jawabanBS" class="input !min-h-0 !py-1 text-xs w-28 shrink-0">
-                <option value="Benar">Benar</option>
-                <option value="Salah">Salah</option>
+            <div v-for="(item, idx) in formOpsi" :key="idx" class="flex items-start gap-2">
+              <span class="mt-2.5 font-bold text-xs w-6 shrink-0">{{ idx + 1 }}.</span>
+              <div class="min-w-0 flex-1"><RichEditor v-model="item.konten" kompak placeholder="Pernyataan..." /></div>
+              <select v-model="item.jawabanBS" class="input mt-1 !min-h-0 !py-1 text-xs w-28 shrink-0">
+                <option value="B">Benar</option>
+                <option value="S">Salah</option>
               </select>
             </div>
             <button
               type="button"
-              @click="formOpsi.push({ konten: '', jawabanBS: 'Benar' })"
+              @click="formOpsi.push({ konten: '', jawabanBS: 'B' })"
               class="text-xs text-brand-600 font-semibold"
             >
               + Tambah Pernyataan
@@ -787,11 +824,13 @@ onMounted(() => {
           <!-- 4. Menjodohkan -->
           <div v-if="formTipe === 'menjodohkan'" class="space-y-2">
             <label class="block text-xs font-bold text-slate-700">Pasangan Menjodohkan (Kiri ke Kanan):</label>
-            <div v-for="(pair, idx) in formMenjodohkan" :key="idx" class="flex items-center gap-2">
-              <span class="font-bold text-xs w-4 shrink-0">{{ idx + 1 }}.</span>
-              <input v-model="pair.kiri" required dir="auto" placeholder="Item Kiri (Pertanyaan)..." class="input !min-h-0 !py-1 text-sm flex-1" />
-              <span class="shrink-0">↔</span>
-              <input v-model="pair.kanan" required dir="auto" placeholder="Item Kanan (Jawaban)..." class="input !min-h-0 !py-1 text-sm flex-1" />
+            <div v-for="(pair, idx) in formMenjodohkan" :key="idx" class="flex items-start gap-2">
+              <span class="mt-2.5 font-bold text-xs w-6 shrink-0">{{ idx + 1 }}.</span>
+              <div class="grid min-w-0 flex-1 items-start gap-2 md:grid-cols-[1fr_auto_1fr]">
+                <RichEditor v-model="pair.kiri" kompak placeholder="Item kiri (pertanyaan)..." />
+                <span class="hidden pt-2.5 text-center md:block">↔</span>
+                <RichEditor v-model="pair.kanan" kompak placeholder="Item kanan (jawaban)..." />
+              </div>
             </div>
             <button
               type="button"
@@ -802,16 +841,16 @@ onMounted(() => {
             </button>
           </div>
 
-          <!-- 5. Essay Rubrik -->
-          <div v-if="formTipe === 'essay'">
-            <label class="block text-xs font-medium text-slate-700">Rubrik / Pedoman Penilaian (Opsional)</label>
-            <textarea
-              v-model="formRubrik"
-              rows="3"
-              dir="auto"
-              placeholder="Petunjuk penilaian bagi guru saat koreksi manual..."
-              class="input text-sm"
-            ></textarea>
+          <!-- 5. Essay: kunci jawaban dan rubrik -->
+          <div v-if="formTipe === 'essay'" class="space-y-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-700">Kunci Jawaban (wajib)</label>
+              <RichEditor v-model="formKunciEssay" kompak placeholder="Jawaban yang diharapkan, sebagai acuan guru saat koreksi..." />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-700">Rubrik / Pedoman Penilaian (wajib)</label>
+              <RichEditor v-model="formRubrik" kompak placeholder="Petunjuk penilaian bagi guru saat koreksi manual..." />
+            </div>
           </div>
 
           <div class="flex justify-end gap-2 border-t pt-3">

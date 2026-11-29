@@ -2,15 +2,12 @@
 
 namespace App\Http\Controllers;
 
-use App\Jobs\ImporExcelMasterData;
 use App\Services\AuditLogService;
 use App\Services\ExcelService;
 use Exception;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class ExcelController extends Controller
@@ -62,10 +59,15 @@ class ExcelController extends Controller
         }
     }
 
+    /**
+     * Simpan satu kelompok baris (maks. 50) langsung di request ini. Frontend mengirim kelompok demi kelompok dan
+     * menampilkan kemajuan; tidak bergantung pada worker antrean. Setiap kelompok disimpan dalam satu transaksi,
+     * dan impor bersifat upsert sehingga mengulang impor tidak menggandakan data.
+     */
     public function commit(Request $request, string $jenis): JsonResponse
     {
         $request->validate([
-            'items' => 'required|array|min:1',
+            'items' => 'required|array|min:1|max:50',
         ]);
 
         if (! in_array($jenis, ExcelService::JENIS, true)) {
@@ -75,37 +77,24 @@ class ExcelController extends Controller
             return $ditolak;
         }
 
-        // Commit dijalankan di antrean (hash password ratusan siswa terlalu lama untuk satu request HTTP).
-        $importId = (string) Str::uuid();
-        Cache::put(ImporExcelMasterData::kunciStatus($importId), [
-            'user_id' => $request->user()->id,
-            'jenis' => $jenis,
-            'status' => 'antre',
-        ], now()->addHour());
+        // Hash password puluhan siswa memerlukan beberapa detik.
+        @set_time_limit(180);
 
-        ImporExcelMasterData::dispatch($importId, $jenis, $request->input('items'));
-        $this->auditLog->record($request->user(), 'import.excel.diajukan', 'import_excel', null, [
+        try {
+            $jumlah = $this->excelService->commit($jenis, $request->input('items'));
+        } catch (Exception $e) {
+            return response()->json(['error' => ['code' => 'IMPORT_ERROR', 'message' => $e->getMessage()]], 422);
+        }
+
+        $this->auditLog->record($request->user(), 'import.excel.disimpan', 'import_excel', null, [
             'jenis' => $jenis,
-            'jumlah_baris' => count($request->input('items')),
+            'jumlah_baris' => $jumlah,
         ], $request);
 
         return response()->json([
-            'message' => 'Impor diproses di latar belakang.',
-            'data' => ['import_id' => $importId, 'status' => 'antre'],
-        ], 202);
-    }
-
-    public function status(Request $request, string $importId): JsonResponse
-    {
-        $status = Cache::get(ImporExcelMasterData::kunciStatus($importId));
-
-        if (! is_array($status) || ($status['user_id'] ?? null) !== $request->user()->id) {
-            return response()->json(['error' => ['code' => 'NOT_FOUND', 'message' => 'Status impor tidak ditemukan.']], 404);
-        }
-
-        unset($status['user_id']);
-
-        return response()->json(['data' => $status]);
+            'message' => "Berhasil mengimpor {$jumlah} data {$jenis}.",
+            'data' => ['imported_count' => $jumlah],
+        ]);
     }
 
     /**

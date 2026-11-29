@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { jam, tanggalPendek } from '@/lib/waktu'
 import { ref, onMounted, computed, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { statusPilihan, toggleSemua } from '@/lib/pilihSemua'
 import { TAB_JADWAL, tabValid } from '@/lib/navigasi'
 import StafLayout from '@/components/StafLayout.vue'
@@ -14,6 +14,7 @@ import PengawasSesiModal from '@/components/PengawasSesiModal.vue'
 type TabType = 'bobot' | 'paket' | 'jadwal'
 
 const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore()
 // Tab dipilih lewat sub-menu sidebar (query `tab`).
 const activeTab = ref<TabType>(tabValid(TAB_JADWAL, route.query.tab) as TabType)
@@ -745,7 +746,7 @@ onMounted(() => {
 
     </div>
 
-    <PenempatanRuangModal v-if="jadwalPenempatan" :jadwal="jadwalPenempatan" @close="jadwalPenempatan = null" @saved="setelahTersimpan('Penempatan peserta ke ruang berhasil disimpan.')" />
+    <PenempatanRuangModal v-if="jadwalPenempatan" :jadwal="jadwalPenempatan" @close="jadwalPenempatan = null" @ke-pemetaan="router.push({ path: '/staf/master', query: { tab: 'pemetaan_ruang' } })" @saved="setelahTersimpan('Penempatan peserta ke ruang berhasil disimpan.')" />
     <PengawasSesiModal v-if="sesiPengawas" :sesi="sesiPengawas.sesi" :judul="sesiPengawas.judul" @close="sesiPengawas = null" @saved="setelahTersimpan('Pengawas sesi berhasil disimpan.')" />
 
     <!-- Confirm Delete Modal: Jadwal Ujian -->

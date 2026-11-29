@@ -16,6 +16,11 @@ const props = defineProps<{ data: PanelOperator; hariIni: string }>()
 
 const ringkasan = computed(() => ringkasKesiapan(props.data.kesiapan))
 const live = computed(() => props.data.langsung)
+
+const BATAS_JADWAL = 5
+/** Hanya sesi dengan jam mulai paling baru yang ditampilkan (tetap urut jam mulai); sisanya ada di Kontrol sesi. */
+const jadwalTampil = computed(() => props.data.hari_ini.slice(-BATAS_JADWAL))
+const jadwalTersembunyi = computed(() => Math.max(0, props.data.hari_ini.length - BATAS_JADWAL))
 </script>
 
 <template>
@@ -45,7 +50,7 @@ const live = computed(() => props.data.langsung)
           Tidak ada ujian terjadwal hari ini.
         </p>
         <ul v-else class="space-y-3">
-          <li v-for="s in data.hari_ini" :key="s.id" class="rounded-xl border border-slate-200 p-3">
+          <li v-for="s in jadwalTampil" :key="s.id" class="rounded-xl border border-slate-200 p-3">
             <div class="flex flex-wrap items-start justify-between gap-2">
               <div class="min-w-0">
                 <p class="text-sm font-bold text-slate-900">
@@ -76,6 +81,10 @@ const live = computed(() => props.data.langsung)
             </div>
           </li>
         </ul>
+        <p v-if="jadwalTersembunyi > 0" class="mt-3 text-center text-xs text-slate-500">
+          Menampilkan {{ jadwalTampil.length }} sesi terbaru, {{ jadwalTersembunyi }} sesi lainnya ada di
+          <RouterLink to="/staf/kontrol-sesi" class="font-semibold text-brand-700 hover:underline">Kontrol sesi</RouterLink>.
+        </p>
       </DashKartu>
 
       <div class="space-y-4">

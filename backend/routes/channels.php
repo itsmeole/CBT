@@ -10,7 +10,7 @@ Broadcast::channel('App.Models.User.{id}', function (User $user, $id): bool {
 });
 
 Broadcast::channel('sesi.{sesiRuangId}', function (User $user, int $sesiRuangId): bool {
-    return app(OtorisasiCbtService::class)->bolehAwasiSesi($user, $sesiRuangId);
+    return app(OtorisasiCbtService::class)->bolehBantuSesi($user, $sesiRuangId);
 });
 
 Broadcast::channel('peserta.{pesertaId}', function (User $user, int $pesertaId): bool {

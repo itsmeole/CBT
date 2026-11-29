@@ -7,8 +7,8 @@ use App\Models\JadwalUjian;
 use App\Models\LaporanPdf;
 use App\Models\PesertaUjian;
 use App\Models\SesiRuang;
-use Dompdf\Dompdf;
-use Dompdf\Options;
+use App\Services\DokumenExcelService;
+use App\Services\PenilaianService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -18,6 +18,10 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Throwable;
 
+/**
+ * Membuat dokumen cetak (daftar hadir, rekap nilai) sebagai berkas Excel. Nama kelas dipertahankan dari versi PDF
+ * agar tabel, rute, dan data riwayat tidak perlu dimigrasi.
+ */
 class GenerateLaporanPdf implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
@@ -31,25 +35,18 @@ class GenerateLaporanPdf implements ShouldQueue
         $laporan = LaporanPdf::query()->findOrFail($this->laporanId);
         $laporan->update(['status' => 'processing']);
 
-        $html = match ($laporan->jenis) {
+        $lembar = match ($laporan->jenis) {
             'daftar-hadir' => $this->daftarHadir($laporan),
             'daftar-hadir-semua' => $this->daftarHadirSemuaRuang($laporan),
             'rekap-nilai' => $this->rekapNilai($laporan),
-            default => throw new \LogicException('Jenis laporan PDF tidak dikenal.'),
+            default => throw new \LogicException('Jenis laporan tidak dikenal.'),
         };
 
-        $path = 'reports/'.$laporan->id.'-'.Str::uuid().'.pdf';
-        $options = new Options;
-        $options->setDefaultFont('DejaVu Sans');
-        $options->setIsRemoteEnabled(false);
-        $pdf = new Dompdf($options);
-        $pdf->loadHtml($html, 'UTF-8');
-        $pdf->setPaper('a4');
-        $pdf->render();
-        $stored = Storage::disk('local')->put($path, $pdf->output(), 'private');
+        $path = 'reports/'.$laporan->id.'-'.Str::uuid().'.xlsx';
+        $stored = Storage::disk('local')->put($path, app(DokumenExcelService::class)->render($lembar), 'private');
         if (! $stored) {
             Storage::disk('local')->delete($path);
-            throw new \RuntimeException('Gagal menyimpan PDF laporan pada disk privat.');
+            throw new \RuntimeException('Gagal menyimpan berkas laporan pada disk privat.');
         }
         $laporan->update(['status' => 'completed', 'file_path' => $path]);
     }
@@ -59,17 +56,22 @@ class GenerateLaporanPdf implements ShouldQueue
         LaporanPdf::query()->whereKey($this->laporanId)->update(['status' => 'failed']);
     }
 
-    private function daftarHadir(LaporanPdf $laporan): string
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function daftarHadir(LaporanPdf $laporan): array
     {
         $sesi = SesiRuang::query()->with($this->relasiDaftarHadir())->findOrFail($laporan->sesi_ruang_id);
 
-        return $this->document('Daftar Hadir', $this->isiDaftarHadir($sesi));
+        return [$this->lembarDaftarHadir($sesi)];
     }
 
     /**
-     * Satu PDF berisi daftar hadir setiap ruang pada sebuah jadwal ujian (satu halaman awal per ruang/sesi).
+     * Satu berkas berisi daftar hadir setiap ruang pada sebuah jadwal ujian (satu lembar kerja per ruang/sesi).
+     *
+     * @return list<array<string, mixed>>
      */
-    private function daftarHadirSemuaRuang(LaporanPdf $laporan): string
+    private function daftarHadirSemuaRuang(LaporanPdf $laporan): array
     {
         $jadwal = JadwalUjian::query()->findOrFail($laporan->jadwal_ujian_id);
         $sesiList = SesiRuang::query()
@@ -81,22 +83,28 @@ class GenerateLaporanPdf implements ShouldQueue
             ->get();
 
         if ($sesiList->isEmpty()) {
-            return $this->document('Daftar Hadir', '<h1>Daftar Hadir Peserta Ujian</h1><p>Belum ada ruang/sesi dan penempatan peserta untuk jadwal ini.</p>');
+            return [[
+                'nama' => 'Daftar Hadir',
+                'judul' => 'Daftar Hadir Peserta Ujian',
+                'kolom' => [['No', 6], ['NIS', 16], ['Nama', 36], ['Kelas', 10], ['Tanda tangan', 24]],
+                'baris' => [],
+                'catatan' => 'Belum ada ruang/sesi dan penempatan peserta untuk jadwal ini.',
+            ]];
         }
 
         // Ruang yang dipakai bersama beberapa ujian pada jam yang sama hanya dicetak sekali.
         $sudah = [];
-        $bagian = [];
+        $lembar = [];
         foreach ($sesiList as $sesi) {
             $kunci = $sesi->ruang_id.'|'.$sesi->jam_mulai.'|'.$sesi->jam_akhir;
             if (isset($sudah[$kunci])) {
                 continue;
             }
             $sudah[$kunci] = true;
-            $bagian[] = '<section class="ruang">'.$this->isiDaftarHadir($sesi).'</section>';
+            $lembar[] = $this->lembarDaftarHadir($sesi);
         }
 
-        return $this->document('Daftar Hadir - '.$jadwal->nama, implode('', $bagian));
+        return $lembar;
     }
 
     /**
@@ -114,13 +122,16 @@ class GenerateLaporanPdf implements ShouldQueue
         ];
     }
 
-    /** Isi daftar hadir satu ruang: judul, keterangan singkat, dan tabel nama siswa di ruang itu untuk ditandatangani. */
-    private function isiDaftarHadir(SesiRuang $sesi): string
+    /**
+     * Satu lembar daftar hadir untuk satu ruang: keterangan singkat dan tabel nama siswa di ruang itu untuk ditandatangani.
+     *
+     * @return array<string, mixed>
+     */
+    private function lembarDaftarHadir(SesiRuang $sesi): array
     {
         $jadwal = $sesi->jadwalUjian;
         $tanggal = $jadwal?->tanggal?->locale('id')->translatedFormat('l, d F Y') ?? '-';
         $waktu = substr((string) $sesi->jam_mulai, 0, 5).' - '.substr((string) $sesi->jam_akhir, 0, 5);
-        $pengawas = $sesi->pengawasSesi->map(fn ($p) => $p->guru?->user?->name)->filter()->implode(', ');
 
         // Ujian lain yang berbagi ruang dan jam yang sama (kelas/mapel berbeda) digabung dalam satu lembar.
         $serumpun = SesiRuang::query()
@@ -140,27 +151,44 @@ class GenerateLaporanPdf implements ShouldQueue
         $baris = $serumpun->flatMap(fn (SesiRuang $s) => $s->pesertaUjian->map(fn (PesertaUjian $item): array => ['peserta' => $item, 'mapel' => $s->jadwalUjian?->mapel?->nama]));
         $baris = $baris->sortBy(fn (array $b): string => ($b['peserta']->siswa?->kelas?->nama ?? '').'|'.($b['peserta']->siswa?->user?->name ?? ''))->values();
 
-        $rows = '';
+        $data = [];
         foreach ($baris as $index => $b) {
             $item = $b['peserta'];
-            $rows .= '<tr><td>'.($index + 1).'</td><td>'.$this->escape($item->siswa?->nis).'</td><td>'.$this->escape($item->siswa?->user?->name).'</td><td>'.$this->escape($item->siswa?->kelas?->nama).'</td>'
-                .($gabungan ? '<td>'.$this->escape($b['mapel']).'</td>' : '').'<td class="ttd"></td></tr>';
-        }
-        if ($rows === '') {
-            $rows = '<tr><td colspan="'.($gabungan ? 6 : 5).'">Belum ada siswa yang ditempatkan di ruang ini.</td></tr>';
+            $data[] = array_merge(
+                [$index + 1, (string) $item->siswa?->nis, (string) $item->siswa?->user?->name, (string) $item->siswa?->kelas?->nama],
+                $gabungan ? [(string) $b['mapel']] : [],
+                [''],
+            );
         }
         $namaUjian = $gabungan
             ? $serumpun->map(fn (SesiRuang $s): string => ($s->jadwalUjian?->mapel?->nama ?? '-'))->unique()->implode(', ')
             : ($jadwal?->nama.' - '.$jadwal?->mapel?->nama);
 
-        return '<h1>Daftar Hadir Peserta Ujian</h1>'
-            .'<table class="info"><tr><td>Ujian</td><td>'.$this->escape($namaUjian).'</td><td>Ruang</td><td>'.$this->escape($sesi->ruang?->nama).'</td></tr>'
-            .'<tr><td>Hari / tanggal</td><td>'.$this->escape($tanggal).'</td><td>Waktu</td><td>'.$this->escape($waktu).'</td></tr>'
-            .'<tr><td>Pengawas</td><td colspan="3">'.$this->escape($pengawas !== '' ? $pengawas : '-').'</td></tr></table>'
-            .'<table class="daftar"><thead><tr><th class="no">No</th><th>NIS</th><th>Nama</th><th>Kelas</th>'.($gabungan ? '<th>Mapel</th>' : '').'<th class="ttd">Tanda tangan</th></tr></thead><tbody>'.$rows.'</tbody></table>';
+        return [
+            'nama' => (string) ($sesi->ruang?->nama ?? 'Ruang'),
+            'judul' => 'Daftar Hadir Peserta Ujian',
+            'keterangan' => [
+                ['Ujian', $namaUjian],
+                ['Ruang', (string) $sesi->ruang?->nama],
+                ['Hari / tanggal', $tanggal],
+                ['Waktu', $waktu],
+                ['Pengawas', $pengawas !== '' ? $pengawas : '-'],
+            ],
+            'kolom' => array_merge(
+                [['No', 6], ['NIS', 16], ['Nama', 36], ['Kelas', 10]],
+                $gabungan ? [['Mapel', 24]] : [],
+                [['Tanda tangan', 24]],
+            ),
+            'baris' => $data,
+            'catatan' => 'Belum ada siswa yang ditempatkan di ruang ini.',
+            'tinggi_baris' => 22,
+        ];
     }
 
-    private function rekapNilai(LaporanPdf $laporan): string
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function rekapNilai(LaporanPdf $laporan): array
     {
         $jadwal = JadwalUjian::query()->with('mapel')->findOrFail($laporan->jadwal_ujian_id);
         $peserta = PesertaUjian::query()->with(['siswa.user', 'siswa.kelas', 'nilai'])
@@ -176,24 +204,30 @@ class GenerateLaporanPdf implements ShouldQueue
                 ->pluck('kelas_id');
             $peserta->whereHas('siswa', fn ($siswa) => $siswa->whereIn('kelas_id', $kelasDiampu));
         }
-        $peserta = $peserta->get();
-        $rows = '';
-        foreach ($peserta as $index => $item) {
+        $data = [];
+        $penilaian = app(PenilaianService::class);
+        $maksimal = null;
+        foreach ($peserta->with('sesiRuang.jadwalUjian')->get() as $index => $item) {
             $nilai = $item->nilai;
-            $rows .= '<tr><td>'.($index + 1).'</td><td>'.$this->escape($item->siswa?->nis).'</td><td>'.$this->escape($item->siswa?->user?->name).'</td><td>'.$this->escape($item->siswa?->kelas?->nama).'</td><td>'.$this->escape($nilai?->nilai_akhir ?? '-').'</td><td>'.$this->escape($nilai?->status ?? 'belum dinilai').'</td></tr>';
+            $nol = $penilaian->nilaiTidakMengerjakan($item, $maksimal);
+            $maksimal ??= $nol['maksimal'] ?? null;
+            $data[] = [
+                $index + 1,
+                (string) $item->siswa?->nis,
+                (string) $item->siswa?->user?->name,
+                (string) $item->siswa?->kelas?->nama,
+                $nol ? 0.0 : ($nilai?->nilai_akhir !== null ? (float) $nilai->nilai_akhir : '-'),
+                $nol ? 'tidak mengerjakan' : (string) ($nilai?->status ?? 'belum dinilai'),
+            ];
         }
-        $body = '<h1>Rekap Nilai</h1><p>'.$this->escape($jadwal->nama).' — '.$this->escape($jadwal->mapel?->nama).'</p><table><thead><tr><th>No</th><th>NIS</th><th>Nama</th><th>Kelas</th><th>Nilai akhir</th><th>Status</th></tr></thead><tbody>'.$rows.'</tbody></table>';
 
-        return $this->document('Rekap Nilai', $body);
-    }
-
-    private function document(string $title, string $body): string
-    {
-        return '<!doctype html><html lang="id"><meta charset="utf-8"><title>'.$this->escape($title).'</title><style>body{font-family:DejaVu Sans,sans-serif;font-size:11px;color:#111}h1,h2{margin-bottom:8px}table{width:100%;border-collapse:collapse;margin-bottom:10px}.info td{border:none;padding:2px 5px}.ttd{width:150px}.no{width:30px}thead{display:table-header-group}tr{page-break-inside:avoid}.daftar td{height:20px}th,td{border:1px solid #444;padding:5px;text-align:left}.card{border:1px solid #222;padding:16px;margin:0 0 16px;page-break-inside:avoid}.card:not(:last-child){page-break-after:always}.ruang:not(:last-child){page-break-after:always}</style><body>'.$body.'</body></html>';
-    }
-
-    private function escape(mixed $value): string
-    {
-        return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        return [[
+            'nama' => 'Rekap Nilai',
+            'judul' => 'Rekap Nilai',
+            'keterangan' => [['Ujian', (string) $jadwal->nama], ['Mata pelajaran', (string) $jadwal->mapel?->nama]],
+            'kolom' => [['No', 6], ['NIS', 16], ['Nama', 36], ['Kelas', 10], ['Nilai akhir', 14], ['Status', 18]],
+            'baris' => $data,
+            'catatan' => 'Belum ada peserta pada jadwal ini.',
+        ]];
     }
 }

@@ -13,6 +13,8 @@ use App\Models\JawabanSiswa;
 use App\Models\PesertaUjian;
 use App\Models\TokenUjian;
 use App\Services\AuditLogService;
+use App\Services\PengerjaanUjianService;
+use App\Services\PenilaianService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -161,8 +163,14 @@ class UjianController extends Controller
             event(new PesertaStatusChanged($peserta->id, $peserta->sesi_ruang_id, 'menunggu'));
         }
 
+        // Terlambat masuk saat ujian di sesinya sudah berjalan: langsung mengerjakan, tanpa menunggu Mulai lagi.
+        $langsungMengerjakan = app(PengerjaanUjianService::class)->mulaiBilaSesiSudahBerjalan($peserta);
+        $peserta->refresh();
+
         return response()->json([
-            'message' => 'Berhasil bergabung. Menunggu operator memulai ujian.',
+            'message' => $langsungMengerjakan
+                ? 'Berhasil bergabung. Ujian sudah berjalan, Anda langsung dapat mengerjakan.'
+                : 'Berhasil bergabung. Menunggu operator memulai ujian.',
             'data' => [
                 'peserta_id' => $peserta->id,
                 'status' => $peserta->status,
@@ -198,6 +206,11 @@ class UjianController extends Controller
             }
 
             return response()->json(['data' => ['status' => 'belum_login']]);
+        }
+
+        // Sudah di ruang tunggu ketika ujian sesinya dimulai tanpa dirinya (mis. belum diverifikasi hadir): langsung mulai.
+        if ($peserta->status === 'menunggu' && app(PengerjaanUjianService::class)->mulaiBilaSesiSudahBerjalan($peserta)) {
+            $peserta->refresh();
         }
 
         // Auto-submit jika waktu habis
@@ -458,6 +471,18 @@ class UjianController extends Controller
     private function normalisasiJawaban(PesertaUjian $peserta, int $soalId, ?string $tipe, mixed $jawaban): mixed
     {
         $opsiMap = $peserta->urutan_opsi[$soalId]['options'] ?? [];
+
+        // Benar/salah disimpan baku sebagai 'B'/'S' (sama dengan kunci), apa pun yang dikirim klien.
+        if ($tipe === 'benar_salah' && is_array($jawaban)) {
+            $normalized = [];
+            foreach ($jawaban as $statementId => $value) {
+                $statementNumber = $opsiMap[$statementId]['answer'] ?? $statementId;
+                $normalized[(string) $statementNumber] = PenilaianService::normalisasiBenarSalah($value) ?? strtoupper((string) $value);
+            }
+
+            return $normalized;
+        }
+
         if ($opsiMap === []) {
             return $jawaban;
         }
@@ -468,16 +493,6 @@ class UjianController extends Controller
 
         if ($tipe === 'pg_kompleks' && is_array($jawaban)) {
             return array_map(fn ($opsiId) => $opsiMap[$opsiId]['answer'] ?? $opsiId, $jawaban);
-        }
-
-        if ($tipe === 'benar_salah' && is_array($jawaban)) {
-            $normalized = [];
-            foreach ($jawaban as $statementId => $value) {
-                $statementNumber = $opsiMap[$statementId]['answer'] ?? $statementId;
-                $normalized[(string) $statementNumber] = strtoupper((string) $value);
-            }
-
-            return $normalized;
         }
 
         if ($tipe === 'menjodohkan' && is_array($jawaban)) {
@@ -497,7 +512,21 @@ class UjianController extends Controller
     private function jawabanUntukSiswa(PesertaUjian $peserta, int $soalId, ?string $tipe, mixed $jawaban): mixed
     {
         $opsiMap = $peserta->urutan_opsi[$soalId]['options'] ?? [];
+
+        // Layar siswa memakai 'BENAR'/'SALAH'; penyimpanan baku memakai 'B'/'S'.
+        $keTampilan = function (mixed $nilai): mixed {
+            return match (PenilaianService::normalisasiBenarSalah($nilai)) {
+                'B' => 'BENAR',
+                'S' => 'SALAH',
+                default => $nilai,
+            };
+        };
+
         if ($opsiMap === []) {
+            if ($tipe === 'benar_salah' && is_array($jawaban)) {
+                return array_map($keTampilan, $jawaban);
+            }
+
             return $jawaban;
         }
 
@@ -517,7 +546,7 @@ class UjianController extends Controller
         if ($tipe === 'benar_salah' && is_array($jawaban)) {
             $normalized = [];
             foreach ($jawaban as $statementNumber => $value) {
-                $normalized[$jawabanKeId[(string) $statementNumber] ?? $statementNumber] = $value;
+                $normalized[$jawabanKeId[(string) $statementNumber] ?? $statementNumber] = $keTampilan($value);
             }
 
             return $normalized;

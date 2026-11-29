@@ -6,6 +6,7 @@ use App\Jobs\GenerateLaporanPdf;
 use App\Models\JadwalUjian;
 use App\Models\LaporanPdf;
 use App\Services\AuditLogService;
+use App\Services\DokumenExcelService;
 use App\Services\OtorisasiCbtService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -96,7 +97,7 @@ class LaporanPdfController extends Controller
             return response()->json(['data' => $laporan], $laporan->status === 'failed' ? 409 : 202);
         }
 
-        return Storage::disk('local')->download($laporan->file_path, $laporan->jenis.'.pdf');
+        return Storage::disk('local')->download($laporan->file_path, $laporan->jenis.'.xlsx', ['Content-Type' => DokumenExcelService::MIME]);
     }
 
     private function error(string $code, string $message, int $status): JsonResponse

@@ -1,0 +1,1 @@
+function e(e){return String(e??``).slice(0,10)}function t(t){let n=e(t),r=/^(\d{4})-(\d{2})-(\d{2})$/.exec(n);if(!r)return String(t??``);let[,i,a,o]=r.map(Number);return new Date(Date.UTC(i,a-1,o)).toLocaleDateString(`id-ID`,{day:`numeric`,month:`short`,year:`numeric`,timeZone:`UTC`})}function n(e){return String(e??``).slice(0,5)}export{t as n,n as t};

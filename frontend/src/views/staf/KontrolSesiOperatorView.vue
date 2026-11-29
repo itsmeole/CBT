@@ -231,6 +231,63 @@ async function mulaiSesiUjian() {
   }
 }
 
+interface KesiapanRuang {
+  sesi_id: number
+  ruang: string | null
+  sesi_ke: number
+  total: number
+  siap: number
+  perlu_verifikasi: number
+  belum_masuk: number
+  sedang_mengerjakan: number
+}
+
+const showSerentakModal = ref(false)
+const kesiapanSerentak = ref<{ jadwal: string; ruang: KesiapanRuang[]; total_siap: number } | null>(null)
+const memuatSerentak = ref(false)
+
+/** Jadwal dari sesi yang sedang dipilih: "Mulai Serentak" berlaku untuk semua ruang pada jadwal ini. */
+const jadwalIdTerpilih = computed<number | null>(() => {
+  if (isGuru.value || !selectedSesiId.value) return null
+  const j = jadwalList.value.find((x: any) => (x.sesi_ruang || []).some((s: any) => s.id === selectedSesiId.value))
+  return j?.id ?? null
+})
+
+async function bukaMulaiSerentak() {
+  if (jadwalIdTerpilih.value === null) return
+  showSerentakModal.value = true
+  kesiapanSerentak.value = null
+  memuatSerentak.value = true
+  errorMessage.value = ''
+  try {
+    const res = await apiClient.get(`/jadwal/${jadwalIdTerpilih.value}/kesiapan-serentak`)
+    kesiapanSerentak.value = res.data.data
+  } catch (err: any) {
+    showSerentakModal.value = false
+    errorMessage.value = err.message || 'Gagal memuat kesiapan ruang.'
+  } finally {
+    memuatSerentak.value = false
+  }
+}
+
+async function mulaiSerentak() {
+  if (jadwalIdTerpilih.value === null) return
+  actionLoading.value = true
+  errorMessage.value = ''
+  feedbackMessage.value = ''
+  try {
+    const res = await apiClient.post(`/jadwal/${jadwalIdTerpilih.value}/mulai-serentak`)
+    feedbackMessage.value = res.data.message || 'Ujian dimulai serentak.'
+    showSerentakModal.value = false
+    await fetchSesiDetail()
+  } catch (err: any) {
+    showSerentakModal.value = false
+    errorMessage.value = err.message || 'Gagal memulai ujian serentak.'
+  } finally {
+    actionLoading.value = false
+  }
+}
+
 function copyToken(token: string) {
   if (!token) return
   navigator.clipboard.writeText(token)
@@ -322,25 +379,16 @@ function promptBukaKunciPeserta(p: any) {
 }
 
 function promptResetSemuaLoginSesi() {
-  if (!sesiData.value?.peserta_ujian?.length) return
+  const jadwalId = jadwalIdTerpilih.value
+  if (jadwalId === null) return
   openActionModal({
-    title: 'Reset Sesi Semua Login Siswa',
-    message: 'Apakah Anda yakin ingin mereset sesi login semua siswa pada ruang ini? Gunakan tindakan ini bila terjadi kendala jaringan massal di ruangan.',
-    confirmText: 'Ya, Reset Semua Sesi',
+    title: 'Reset Login Serentak Semua Ruang',
+    message: 'Reset sesi login semua siswa yang belum selesai di SEMUA ruang pada jadwal ini sekaligus? Siswa dapat segera login kembali; kunci, jawaban, dan sisa waktu tidak berubah. Gunakan bila terjadi kendala jaringan massal.',
+    confirmText: 'Ya, Reset Serentak',
     theme: 'amber',
     handler: async () => {
-      let successCount = 0
-      for (const p of sesiData.value.peserta_ujian) {
-        if (p.siswa?.user?.id && p.status !== 'selesai') {
-          try {
-            await apiClient.post(`/auth/reset-login/${p.siswa.user.id}`)
-            successCount++
-          } catch {
-            // ignore individual error
-          }
-        }
-      }
-      feedbackMessage.value = `Berhasil mereset sesi login ${successCount} siswa.`
+      const res = await apiClient.post(`/jadwal/${jadwalId}/reset-login-serentak`)
+      feedbackMessage.value = res.data.message || 'Login siswa berhasil direset.'
       await fetchSesiDetail()
     }
   })
@@ -415,26 +463,39 @@ onUnmounted(() => {
           </button>
           <button
             v-if="!isGuru"
+            id="btn-reset-serentak"
             @click="promptResetSemuaLoginSesi"
-            :disabled="!selectedSesiId || actionLoading"
+            :disabled="jadwalIdTerpilih === null || actionLoading"
             class="btn-secondary !min-h-0 !py-2 text-xs border-amber-300 text-amber-700 bg-amber-50/50 hover:bg-amber-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            title="Reset login semua siswa aktif di ruangan ini"
+            title="Reset login semua siswa yang belum selesai di semua ruang pada jadwal ini"
           >
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" class="h-4 w-4">
               <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
             </svg>
-            <span class="sm:hidden">Reset login</span><span class="hidden sm:inline">Reset Semua Login</span>
+            <span class="sm:hidden">Reset serentak</span><span class="hidden sm:inline">Reset Login Serentak</span>
           </button>
           <button
             v-if="!isGuru"
+            id="btn-mulai-ruang"
             @click="showMulaiModal = true"
             :disabled="!selectedSesiId || actionLoading"
+            class="btn-secondary !min-h-0 !py-2 text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            title="Mulai ujian hanya untuk ruang yang sedang dipilih"
+          >
+            <span class="sm:hidden">Mulai ruang</span><span class="hidden sm:inline">Mulai Ruang Ini Saja</span>
+          </button>
+          <button
+            v-if="!isGuru"
+            id="btn-mulai-serentak"
+            @click="bukaMulaiSerentak"
+            :disabled="jadwalIdTerpilih === null || actionLoading"
             class="btn-primary !min-h-0 !py-2 text-xs bg-emerald-600 hover:bg-emerald-700 flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs"
+            title="Mulai ujian di semua ruang pada jadwal ini sekaligus"
           >
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="h-4 w-4">
               <path fill-rule="evenodd" d="M4.5 5.653c0-1.427 1.529-2.33 2.779-1.643l11.54 6.347c1.295.712 1.295 2.573 0 3.286L7.28 19.99c-1.25.687-2.779-.217-2.779-1.643V5.653Z" clip-rule="evenodd" />
             </svg>
-            <span class="sm:hidden">Mulai ujian</span><span class="hidden sm:inline">Mulai Ujian Sesi Ini</span>
+            <span class="sm:hidden">Mulai serentak</span><span class="hidden sm:inline">Mulai Serentak Semua Ruang</span>
           </button>
         </div>
       </div>
@@ -756,6 +817,68 @@ onUnmounted(() => {
             >
               <span v-if="actionLoading" class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent"></span>
               <span>{{ actionLoading ? 'Memulai Ujian...' : 'Ya, Mulai Sekarang' }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Konfirmasi Mulai Serentak: semua ruang pada jadwal terpilih -->
+      <div v-if="showSerentakModal" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+        <div class="card w-full max-w-lg bg-white p-6 shadow-xl rounded-2xl border border-slate-100 space-y-4 animate-in zoom-in-95 duration-150">
+          <div class="space-y-1">
+            <h3 class="text-base font-bold text-slate-900">Mulai Ujian Serentak</h3>
+            <p class="text-xs text-slate-500 leading-relaxed">
+              Ujian <strong>{{ kesiapanSerentak?.jadwal ?? '...' }}</strong> dimulai di semua ruang dengan waktu mulai yang sama. Hanya siswa yang sudah dicentang Hadir dan berada di ruang tunggu yang dimulai.
+            </p>
+          </div>
+
+          <div v-if="memuatSerentak" class="py-6 text-center text-xs text-slate-500">Memuat kesiapan ruang...</div>
+          <template v-else-if="kesiapanSerentak">
+            <div class="max-h-64 overflow-auto rounded-xl border border-slate-200">
+              <table class="w-full text-xs" aria-label="Kesiapan tiap ruang">
+                <thead class="bg-slate-50 text-left text-slate-600">
+                  <tr>
+                    <th class="px-3 py-2 font-semibold">Ruang</th>
+                    <th class="px-3 py-2 text-right font-semibold">Siap</th>
+                    <th class="px-3 py-2 text-right font-semibold" title="Di ruang tunggu, belum dicentang Hadir">Belum hadir</th>
+                    <th class="px-3 py-2 text-right font-semibold" title="Belum memasukkan token">Belum masuk</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="r in kesiapanSerentak.ruang" :key="r.sesi_id" class="border-t border-slate-100">
+                    <td class="px-3 py-2 font-medium text-slate-800">{{ r.ruang ?? 'Ruang' }} <span class="text-slate-400">(sesi {{ r.sesi_ke }})</span></td>
+                    <td class="px-3 py-2 text-right font-bold" :class="r.siap > 0 ? 'text-emerald-700' : 'text-slate-400'">{{ r.siap }}</td>
+                    <td class="px-3 py-2 text-right" :class="r.perlu_verifikasi > 0 ? 'font-bold text-amber-700' : 'text-slate-400'">{{ r.perlu_verifikasi }}</td>
+                    <td class="px-3 py-2 text-right text-slate-600">{{ r.belum_masuk }}</td>
+                  </tr>
+                </tbody>
+                <tfoot class="bg-slate-50 font-bold text-slate-800">
+                  <tr class="border-t border-slate-200">
+                    <td class="px-3 py-2">Total siap dimulai</td>
+                    <td class="px-3 py-2 text-right text-emerald-700">{{ kesiapanSerentak.total_siap }}</td>
+                    <td colspan="2"></td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+            <p v-if="kesiapan.belumDisimpan" class="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700" role="alert">
+              Ada centang Hadir di ruang yang sedang terbuka yang belum disimpan. Tutup dialog ini, klik "Simpan Status Presensi", lalu buka lagi.
+            </p>
+            <p v-else-if="kesiapanSerentak.total_siap === 0" class="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700" role="alert">
+              Belum ada siswa yang siap di ruang mana pun. Siswa harus memasukkan token, lalu dicentang Hadir dan disimpan.
+            </p>
+          </template>
+
+          <div class="flex justify-end gap-2.5 pt-2">
+            <button @click="showSerentakModal = false" :disabled="actionLoading" class="btn-secondary !min-h-0 !py-2 text-xs cursor-pointer">Batal</button>
+            <button
+              id="btn-konfirmasi-serentak"
+              @click="mulaiSerentak"
+              :disabled="actionLoading || memuatSerentak || !kesiapanSerentak || kesiapanSerentak.total_siap === 0"
+              class="btn-primary !min-h-0 !py-2 text-xs bg-emerald-600 hover:bg-emerald-700 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <span v-if="actionLoading" class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent"></span>
+              <span>{{ actionLoading ? 'Memulai Ujian...' : 'Ya, Mulai Serentak' }}</span>
             </button>
           </div>
         </div>

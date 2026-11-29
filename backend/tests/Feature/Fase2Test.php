@@ -144,7 +144,7 @@ class Fase2Test extends TestCase
             ->assertForbidden();
     }
 
-    public function test_supervision_session_list_only_contains_sessions_the_user_may_supervise(): void
+    public function test_supervision_session_list_contains_every_room_of_the_supervisors_exam_day_and_nothing_for_others(): void
     {
         $fixture = $this->createFixture();
         $otherSession = SesiRuang::create([
@@ -159,11 +159,16 @@ class Fase2Test extends TestCase
         PengawasSesi::create(['sesi_ruang_id' => $fixture['session']->id, 'guru_id' => $supervisor->id]);
         $unassignedTeacher = User::factory()->role('guru')->create();
 
-        $this->actingAs($supervisorUser, 'sanctum')
+        // Sesi lain pada hari ujian yang sama ikut tampil (untuk saling membantu), dengan penanda ruang tugas sendiri.
+        $daftar = $this->actingAs($supervisorUser, 'sanctum')
             ->getJson('/api/v1/pengawasan/sesi')
             ->assertOk()
-            ->assertJsonCount(1, 'data')
-            ->assertJsonPath('data.0.id', $fixture['session']->id);
+            ->assertJsonCount(2, 'data')
+            ->json('data');
+        $this->assertEquals(
+            [$fixture['session']->id => true, $otherSession->id => false],
+            collect($daftar)->pluck('ditugaskan', 'id')->all()
+        );
 
         $this->actingAs($unassignedTeacher, 'sanctum')
             ->getJson('/api/v1/pengawasan/sesi')

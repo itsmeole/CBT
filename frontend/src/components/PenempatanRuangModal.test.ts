@@ -21,30 +21,16 @@ const siswa = (id: number, kelasId: number, nama: string) => ({
   user: { name: nama }
 })
 
-const jadwalLain = {
-  id: 5,
-  nama: 'UTS Matematika',
-  tanggal: '2026-11-09',
-  tahun_ajaran_id: 1,
-  mapel: { nama: 'Matematika' },
-  sesi_ruang: [{ id: 1 }, { id: 2 }]
-}
-
-function mockData(sesiAda: unknown[] = [], daftarJadwal: unknown[] = []) {
+function mockData(sesiAda: unknown[] = [], pemetaan: { siswa_id: number; ruang_id: number }[] | null = null) {
+  const petaDefault = [
+    { siswa_id: 1, ruang_id: 10 },
+    { siswa_id: 2, ruang_id: 10 },
+    { siswa_id: 3, ruang_id: 11 },
+    { siswa_id: 4, ruang_id: 11 },
+    { siswa_id: 5, ruang_id: 10 },
+    { siswa_id: 6, ruang_id: 11 }
+  ]
   get.mockImplementation((url: string) => {
-    if (url === '/jadwal') return Promise.resolve({ data: { data: daftarJadwal } })
-    if (url === '/jadwal/5/penempatan') {
-      return Promise.resolve({
-        data: {
-          data: {
-            sesi: [
-              { ruang_id: 10, peserta: [{ siswa_id: 1 }, { siswa_id: 2 }] },
-              { ruang_id: 11, peserta: [{ siswa_id: 3 }, { siswa_id: 4 }, { siswa_id: 5 }] }
-            ]
-          }
-        }
-      })
-    }
     if (url === '/kelas') {
       return Promise.resolve({ data: { data: [{ id: 1, nama: '7A', tahun_ajaran_id: 1 }, { id: 2, nama: '7B', tahun_ajaran_id: 1 }, { id: 3, nama: '9Z', tahun_ajaran_id: 2 }] } })
     }
@@ -54,8 +40,9 @@ function mockData(sesiAda: unknown[] = [], daftarJadwal: unknown[] = []) {
       })
     }
     if (url === '/ruang') {
-      return Promise.resolve({ data: { data: [{ id: 10, nama: 'R1', kapasitas: 4 }, { id: 11, nama: 'R2', kapasitas: 4 }] } })
+      return Promise.resolve({ data: { data: [{ id: 10, kode: 'R-1', nama: 'R1', kapasitas: 4 }, { id: 11, nama: 'R2', kapasitas: 4 }] } })
     }
+    if (url === '/pemetaan-ruang') return Promise.resolve({ data: { data: pemetaan ?? petaDefault } })
     if (url === '/jadwal/9/penempatan') return Promise.resolve({ data: { data: { sesi: sesiAda } } })
     return Promise.reject(new Error(`URL tak terduga: ${url}`))
   })
@@ -85,7 +72,7 @@ describe('PenempatanRuangModal', () => {
     wrapper.unmount()
   })
 
-  it('acak membagi semua siswa ke ruang terpilih dan menyimpan payload yang valid', async () => {
+  it('menempatkan peserta sesuai pemetaan ruangan tanpa memilih ruang lagi', async () => {
     mockData()
     const wrapper = mount(PenempatanRuangModal, { props: { jadwal } })
     await flushPromises()
@@ -93,13 +80,9 @@ describe('PenempatanRuangModal', () => {
 
     await centang(wrapper, '7A')
     await centang(wrapper, '7B')
-    await centang(wrapper, 'R1')
-    await centang(wrapper, 'R2')
-    await tombol(wrapper, 'Acak Penempatan').trigger('click')
-
-    expect(tombol(wrapper, 'Simpan Penempatan').attributes('disabled')).toBeUndefined()
-    expect(wrapper.text()).toContain('R1: 3/4')
+    expect(wrapper.text()).toContain('R-1 · R1: 3/4')
     expect(wrapper.text()).toContain('R2: 3/4')
+    expect(tombol(wrapper, 'Simpan Penempatan').attributes('disabled')).toBeUndefined()
 
     await tombol(wrapper, 'Simpan Penempatan').trigger('click')
     await flushPromises()
@@ -107,62 +90,64 @@ describe('PenempatanRuangModal', () => {
     const [url, body] = post.mock.calls[0]
     expect(url).toBe('/jadwal/9/penempatan')
     expect(body).toMatchObject({ sesi_ke: 1, jam_mulai: '08:00', jam_akhir: '09:30' })
-    const semua = body.penempatan.flatMap((b: { siswa_ids: number[] }) => b.siswa_ids).sort()
-    expect(semua).toEqual([1, 2, 3, 4, 5, 6])
-    expect(body.penempatan).toHaveLength(2)
+    const peta = Object.fromEntries(body.penempatan.flatMap((b: { ruang_id: number; siswa_ids: number[] }) => b.siswa_ids.map((id) => [id, b.ruang_id])))
+    expect(peta).toEqual({ 1: 10, 2: 10, 5: 10, 3: 11, 4: 11, 6: 11 })
     expect(wrapper.emitted('saved')).toBeTruthy()
     wrapper.unmount()
   })
 
-  it('menolak acak bila kapasitas ruang kurang dan tidak mengirim apa pun', async () => {
-    mockData()
+  it('memblokir penyimpanan bila ada siswa yang belum dipetakan dan menawarkan jalan ke pemetaan', async () => {
+    mockData([], [{ siswa_id: 1, ruang_id: 10 }])
     const wrapper = mount(PenempatanRuangModal, { props: { jadwal } })
     await flushPromises()
     await centang(wrapper, '7A')
-    await centang(wrapper, '7B')
-    await centang(wrapper, 'R1')
-    await tombol(wrapper, 'Acak Penempatan').trigger('click')
 
-    expect(wrapper.find('[role="alert"]').text()).toContain('kurang 2')
+    expect(wrapper.find('[role="alert"]').text()).toContain('3 siswa belum dipetakan ke ruang')
     expect(tombol(wrapper, 'Simpan Penempatan').attributes('disabled')).toBeDefined()
+    await tombol(wrapper, 'Buka Pemetaan Ruangan').trigger('click')
+    expect(wrapper.emitted('ke-pemetaan')).toBeTruthy()
     expect(post).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
-  it('penempatan manual: ruang bisa diubah per siswa dan massal, tidak boleh melebihi kapasitas', async () => {
-    mockData()
-    const wrapper = mount(PenempatanRuangModal, { props: { jadwal } })
-    await flushPromises()
-    await centang(wrapper, '7A')
-    await centang(wrapper, 'R1')
-    await centang(wrapper, 'R2')
-
-    const [massal] = wrapper.findAll('select').filter((s) => s.attributes('aria-label') === 'Ruang untuk semua yang tampil')
-    await massal.setValue('10')
-    await tombol(wrapper, 'Terapkan').trigger('click')
-    expect(wrapper.text()).toContain('R1: 4/4')
-
-    // Pindahkan satu siswa ke R2 secara manual.
-    await wrapper.find('select[aria-label="Ruang untuk Ani"]').setValue('11')
-    expect(wrapper.text()).toContain('R1: 3/4')
-    expect(wrapper.text()).toContain('R2: 1/4')
-    expect(wrapper.text()).toContain('Penempatan siap disimpan')
-    wrapper.unmount()
-  })
-
-  it('siswa yang sudah ditempatkan tidak muncul lagi dan reset memanggil endpoint', async () => {
+  it('siswa yang sudah ditempatkan tidak dihitung lagi dan reset memanggil endpoint', async () => {
     mockData([{ id: 1, sesi_ke: 1, peserta: [{ siswa_id: 1 }, { siswa_id: 2 }] }])
     const wrapper = mount(PenempatanRuangModal, { props: { jadwal } })
     await flushPromises()
     expect(wrapper.text()).toContain('sudah memiliki 1 sesi ruang')
     await centang(wrapper, '7A')
-    expect(wrapper.text()).toContain('(2 siswa')
-    expect(wrapper.text()).not.toContain('Ani')
+    expect(wrapper.text()).toContain('(2 siswa)')
 
     await tombol(wrapper, 'Reset Penempatan').trigger('click')
     await tombol(wrapper, 'Ya, reset').trigger('click')
     await flushPromises()
     expect(del).toHaveBeenCalledWith('/jadwal/9/penempatan')
+    wrapper.unmount()
+  })
+
+  it('menawarkan penambahan siswa baru ke sesi yang sudah ada tanpa reset', async () => {
+    // Siswa 1 dan 2 sudah jadi peserta; siswa 3 dan 4 (kelas sama) baru ditambahkan belakangan.
+    mockData([{ id: 1, sesi_ke: 1, peserta: [{ siswa_id: 1 }, { siswa_id: 2 }] }])
+    post.mockResolvedValue({ data: { data: { ditambahkan: 2, dilewati: [{ nama: 'Eka', alasan: 'R1 sudah penuh' }] } } })
+    const wrapper = mount(PenempatanRuangModal, { props: { jadwal } })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('2 siswa baru')
+    await wrapper.find('#btn-tambah-siswa-baru').trigger('click')
+    await flushPromises()
+
+    expect(post).toHaveBeenCalledWith('/jadwal/9/penempatan/sinkron')
+    expect(del).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('2 siswa ditambahkan ke sesi yang sudah ada')
+    expect(wrapper.text()).toContain('Eka (R1 sudah penuh)')
+    wrapper.unmount()
+  })
+
+  it('tidak menampilkan penawaran siswa baru bila semua siswa kelas itu sudah menjadi peserta', async () => {
+    mockData([{ id: 1, sesi_ke: 1, peserta: [{ siswa_id: 1 }, { siswa_id: 2 }, { siswa_id: 3 }, { siswa_id: 4 }, { siswa_id: 5 }, { siswa_id: 6 }] }])
+    const wrapper = mount(PenempatanRuangModal, { props: { jadwal } })
+    await flushPromises()
+    expect(wrapper.find('#btn-tambah-siswa-baru').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -172,12 +157,26 @@ describe('PenempatanRuangModal', () => {
     const wrapper = mount(PenempatanRuangModal, { props: { jadwal } })
     await flushPromises()
     await centang(wrapper, '7A')
-    await centang(wrapper, 'R1')
-    await tombol(wrapper, 'Acak Penempatan').trigger('click')
     await tombol(wrapper, 'Simpan Penempatan').trigger('click')
     await flushPromises()
     expect(wrapper.find('[role="alert"]').text()).toContain('sudah dipakai ujian lain')
     expect(wrapper.emitted('saved')).toBeFalsy()
+    wrapper.unmount()
+  })
+
+  it('pilih semua pada kelas mencentang semuanya, klik lagi mengosongkan', async () => {
+    mockData()
+    const wrapper = mount(PenempatanRuangModal, { props: { jadwal } })
+    await flushPromises()
+
+    const semuaKelas = wrapper.find('input[aria-label="Pilih semua kelas"]')
+    await semuaKelas.setValue(true)
+    const centangKelas = wrapper.findAll('section[aria-label="Pilih kelas"] input[type="checkbox"]').filter((i) => i.attributes('aria-label') === undefined)
+    expect(centangKelas).toHaveLength(2) // hanya kelas pada tahun ajaran jadwal
+    expect(centangKelas.every((i) => (i.element as HTMLInputElement).checked)).toBe(true)
+
+    await semuaKelas.setValue(false)
+    expect(centangKelas.every((i) => !(i.element as HTMLInputElement).checked)).toBe(true)
     wrapper.unmount()
   })
 })
@@ -211,54 +210,6 @@ describe('PengawasSesiModal', () => {
     await flushPromises()
     expect(wrapper.find('[role="alert"]').text()).toContain('bertabrakan')
     expect(wrapper.emitted('saved')).toBeFalsy()
-    wrapper.unmount()
-  })
-
-  it('mengikuti penempatan jadwal lain: kelas dan ruang terpilih, siswa tetap di ruang yang sama, siswa baru diisikan', async () => {
-    mockData([], [jadwalLain, { ...jadwalLain, id: 6, sesi_ruang: [] }, { ...jadwalLain, id: 7, tahun_ajaran_id: 2 }, { ...jadwal, id: 9, sesi_ruang: [{ id: 3 }] }])
-    const wrapper = mount(PenempatanRuangModal, { props: { jadwal } })
-    await flushPromises()
-
-    const opsi = wrapper.findAll('select[aria-label="Pilih jadwal sumber penempatan"] option').map((o) => o.text())
-    expect(opsi).toHaveLength(2) // placeholder + 1 jadwal (tanpa sesi, tahun lain, atau jadwal ini sendiri)
-    expect(opsi[1]).toContain('UTS Matematika - Matematika')
-
-    await wrapper.find('select[aria-label="Pilih jadwal sumber penempatan"]').setValue(5)
-    await tombol(wrapper, 'Terapkan').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Penempatan mengikuti jadwal terpilih untuk 5 siswa')
-    expect(wrapper.text()).toContain('1 siswa yang belum ada di sana')
-
-    await tombol(wrapper, 'Simpan Penempatan').trigger('click')
-    await flushPromises()
-    const body = post.mock.calls[0][1] as { penempatan: { ruang_id: number; siswa_ids: number[] }[] }
-    const peta = Object.fromEntries(body.penempatan.flatMap((p) => p.siswa_ids.map((id) => [id, p.ruang_id])))
-    expect([peta[1], peta[2]]).toEqual([10, 10])
-    expect([peta[3], peta[4], peta[5]]).toEqual([11, 11, 11])
-    expect(Object.keys(peta)).toHaveLength(6)
-    wrapper.unmount()
-  })
-
-  it('pilih semua pada kelas dan ruang mencentang semuanya, klik lagi mengosongkan', async () => {
-    mockData()
-    const wrapper = mount(PenempatanRuangModal, { props: { jadwal } })
-    await flushPromises()
-
-    const semuaKelas = wrapper.find('input[aria-label="Pilih semua kelas"]')
-    const semuaRuang = wrapper.find('input[aria-label="Pilih semua ruang"]')
-    await semuaKelas.setValue(true)
-    await semuaRuang.setValue(true)
-
-    const centangKelas = wrapper.findAll('section[aria-label="Pilih kelas"] input[type="checkbox"]').filter((i) => i.attributes('aria-label') === undefined)
-    const centangRuang = wrapper.findAll('section[aria-label="Pilih ruang"] input[type="checkbox"]').filter((i) => i.attributes('aria-label') === undefined)
-    expect(centangKelas).toHaveLength(2) // hanya kelas pada tahun ajaran jadwal
-    expect(centangKelas.every((i) => (i.element as HTMLInputElement).checked)).toBe(true)
-    expect(centangRuang).toHaveLength(2)
-    expect(centangRuang.every((i) => (i.element as HTMLInputElement).checked)).toBe(true)
-
-    await semuaKelas.setValue(false)
-    expect(centangKelas.every((i) => !(i.element as HTMLInputElement).checked)).toBe(true)
     wrapper.unmount()
   })
 })

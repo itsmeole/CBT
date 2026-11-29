@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
-const { get, post, put, cetakLaporan } = vi.hoisted(() => ({
+const { get, post, put, cetakLaporan, cetakDaftarHadirRuang } = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
   put: vi.fn(),
-  cetakLaporan: vi.fn()
+  cetakLaporan: vi.fn(),
+  cetakDaftarHadirRuang: vi.fn()
 }))
 
 vi.mock('@/api/client', async (importOriginal) => {
@@ -16,7 +17,7 @@ vi.mock('@/api/client', async (importOriginal) => {
 
 vi.mock('@/lib/laporan', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/laporan')>()
-  return { ...actual, cetakLaporan }
+  return { ...actual, cetakLaporan, cetakDaftarHadirRuang }
 })
 
 vi.mock('@/components/StafLayout.vue', async () => {
@@ -44,6 +45,7 @@ beforeEach(() => {
   post.mockReset()
   put.mockReset()
   cetakLaporan.mockReset().mockResolvedValue(undefined)
+  cetakDaftarHadirRuang.mockReset().mockResolvedValue(undefined)
 })
 
 describe('CetakDokumenView', () => {
@@ -64,7 +66,7 @@ describe('CetakDokumenView', () => {
     expect(opsiJenis).not.toContain('Kartu Peserta Ujian')
     expect(opsiJenis).toContain('Daftar Hadir')
 
-    await wrapper.findAll('button').find((b) => b.text().includes('Buat & Unduh PDF'))!.trigger('click')
+    await wrapper.findAll('button').find((b) => b.text().includes('Buat & Unduh Excel'))!.trigger('click')
     await flushPromises()
     expect(cetakLaporan).toHaveBeenCalledWith(
       'daftar-hadir',
@@ -81,7 +83,7 @@ describe('CetakDokumenView', () => {
     await wrapper.findAll('select')[0].setValue('rekap-nilai')
     await flushPromises()
     await wrapper.findAll('select')[2].setValue('4')
-    await wrapper.findAll('button').find((b) => b.text().includes('Buat & Unduh PDF'))!.trigger('click')
+    await wrapper.findAll('button').find((b) => b.text().includes('Buat & Unduh Excel'))!.trigger('click')
     await flushPromises()
 
     expect(cetakLaporan.mock.calls[0][0]).toBe('rekap-nilai')
@@ -89,13 +91,37 @@ describe('CetakDokumenView', () => {
     wrapper.unmount()
   })
 
-  it('menampilkan pesan error bila pembuatan PDF gagal', async () => {
-    cetakLaporan.mockRejectedValue(new Error('Pembuatan PDF gagal.'))
+  it('operator mencetak daftar hadir dari pemetaan tanpa memilih jadwal atau sesi', async () => {
+    get.mockImplementation((url: string) => {
+      if (url === '/jadwal') return Promise.resolve({ data: { data: [] } })
+      if (url === '/pengawasan/sesi') return Promise.resolve({ data: { data: [] } })
+      if (url === '/kelas') return Promise.resolve({ data: { data: [] } })
+      if (url === '/tahun-ajaran') return Promise.resolve({ data: { data: [{ id: 1, nama: '2025/2026', semester: 2, aktif: false }, { id: 2, nama: '2026/2027', semester: 1, aktif: true }] } })
+      if (url === '/ruang') return Promise.resolve({ data: { data: [{ id: 9, kode: 'R1', nama: 'Ruang 1' }] } })
+      return Promise.reject(new Error(url))
+    })
     const wrapper = mount(CetakDokumenView, { global: { plugins: [pinia('operator')] } })
     await flushPromises()
-    await wrapper.findAll('button').find((b) => b.text().includes('Buat & Unduh PDF'))!.trigger('click')
+    await wrapper.findAll('select')[0].setValue('daftar-hadir-ruang')
     await flushPromises()
-    expect(wrapper.find('[role="alert"]').text()).toContain('Pembuatan PDF gagal')
+
+    await wrapper.find('#cetak-ruang').setValue('9')
+    await wrapper.find('#cetak-judul').setValue('PAS Ganjil')
+    await wrapper.findAll('button').find((b) => b.text().includes('Buat & Unduh Excel'))!.trigger('click')
+    await flushPromises()
+
+    expect(cetakDaftarHadirRuang).toHaveBeenCalledWith({ tahun_ajaran_id: 2, ruang_id: 9, judul: 'PAS Ganjil', tanggal: undefined })
+    expect(cetakLaporan).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('menampilkan pesan error bila pembuatan dokumen gagal', async () => {
+    cetakLaporan.mockRejectedValue(new Error('Pembuatan dokumen gagal.'))
+    const wrapper = mount(CetakDokumenView, { global: { plugins: [pinia('operator')] } })
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text().includes('Buat & Unduh Excel'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').text()).toContain('Pembuatan dokumen gagal')
     wrapper.unmount()
   })
 })

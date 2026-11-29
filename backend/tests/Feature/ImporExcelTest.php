@@ -2,12 +2,13 @@
 
 namespace Tests\Feature;
 
-use App\Jobs\ImporExcelMasterData;
 use App\Models\Kelas;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Queue;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Tests\TestCase;
 
 class ImporExcelTest extends TestCase
@@ -25,64 +26,63 @@ class ImporExcelTest extends TestCase
         ];
     }
 
-    public function test_commit_dispatches_queued_job_and_returns_accepted_status_id(): void
+    public function test_commit_saves_rows_immediately_without_a_queue_worker(): void
     {
         Queue::fake();
         $operator = User::factory()->role('operator')->create();
 
-        $response = $this->actingAs($operator, 'sanctum')
+        $this->actingAs($operator, 'sanctum')
             ->postJson('/api/v1/import/excel/kelas/commit', ['items' => $this->barisKelas()])
-            ->assertStatus(202)
-            ->assertJsonPath('data.status', 'antre');
+            ->assertOk()
+            ->assertJsonPath('data.imported_count', 2);
 
-        Queue::assertPushed(ImporExcelMasterData::class, fn (ImporExcelMasterData $job): bool => $job->importId === $response->json('data.import_id')
-            && $job->jenis === 'kelas'
-            && count($job->items) === 2);
+        $this->assertSame(2, Kelas::count());
+        Queue::assertNothingPushed();
+    }
+
+    public function test_commit_reports_invalid_rows_as_a_clear_error_and_saves_nothing(): void
+    {
+        $operator = User::factory()->role('operator')->create();
+        $baris = $this->barisKelas();
+        $baris[1]['tingkat'] = '';
+
+        $this->actingAs($operator, 'sanctum')
+            ->postJson('/api/v1/import/excel/kelas/commit', ['items' => $baris])
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'IMPORT_ERROR');
         $this->assertSame(0, Kelas::count());
     }
 
-    public function test_queued_import_saves_rows_and_owner_can_read_final_status(): void
+    public function test_commit_accepts_at_most_fifty_rows_per_request(): void
     {
         $operator = User::factory()->role('operator')->create();
+        $baris = array_fill(0, 51, ['nama_kelas' => '7A', 'tingkat' => '7', 'nama_tahun_ajaran' => '2026/2027', 'semester' => '1']);
 
-        $importId = $this->actingAs($operator, 'sanctum')
-            ->postJson('/api/v1/import/excel/kelas/commit', ['items' => $this->barisKelas()])
-            ->assertStatus(202)
-            ->json('data.import_id');
-
-        $this->assertSame(2, Kelas::count());
         $this->actingAs($operator, 'sanctum')
-            ->getJson("/api/v1/import/excel/status/{$importId}")
-            ->assertOk()
-            ->assertJsonPath('data.status', 'selesai')
-            ->assertJsonPath('data.imported_count', 2)
-            ->assertJsonMissingPath('data.user_id');
+            ->postJson('/api/v1/import/excel/kelas/commit', ['items' => $baris])
+            ->assertStatus(422);
     }
 
-    public function test_import_status_is_hidden_from_other_users(): void
+    public function test_preview_returns_every_valid_row_for_the_commit_not_only_the_sample(): void
     {
-        Queue::fake();
         $operator = User::factory()->role('operator')->create();
-        $other = User::factory()->role('operator')->create();
+        $sheet = new Spreadsheet;
+        $ws = $sheet->getActiveSheet();
+        $ws->fromArray(['nama_kelas', 'tingkat', 'nama_tahun_ajaran', 'semester'], null, 'A1');
+        for ($i = 1; $i <= 12; $i++) {
+            $ws->fromArray(["7-{$i}", '7', '2026/2027', '1'], null, 'A'.($i + 1));
+        }
+        $path = tempnam(sys_get_temp_dir(), 'imp').'.xlsx';
+        (new Xlsx($sheet))->save($path);
+        $berkas = new UploadedFile($path, 'kelas.xlsx', null, null, true);
 
-        $importId = $this->actingAs($operator, 'sanctum')
-            ->postJson('/api/v1/import/excel/kelas/commit', ['items' => $this->barisKelas()])
-            ->json('data.import_id');
+        $hasil = $this->actingAs($operator, 'sanctum')
+            ->post('/api/v1/import/excel/kelas/preview', ['file' => $berkas], ['Accept' => 'application/json'])
+            ->assertOk();
 
-        $this->actingAs($other, 'sanctum')
-            ->getJson("/api/v1/import/excel/status/{$importId}")
-            ->assertNotFound();
-    }
-
-    public function test_failed_job_marks_status_as_failed_with_message(): void
-    {
-        $job = new ImporExcelMasterData('abc', 'kelas', []);
-        Cache::put(ImporExcelMasterData::kunciStatus('abc'), ['user_id' => 1, 'status' => 'berjalan'], 60);
-
-        $job->failed(new \RuntimeException('Data impor tidak valid.'));
-
-        $this->assertSame('gagal', Cache::get(ImporExcelMasterData::kunciStatus('abc'))['status']);
-        $this->assertSame('Data impor tidak valid.', Cache::get(ImporExcelMasterData::kunciStatus('abc'))['message']);
+        $this->assertCount(10, $hasil->json('data.preview'));
+        $this->assertCount(12, $hasil->json('data.rows'));
+        $this->assertSame(12, $hasil->json('data.valid_count'));
     }
 
     public function test_commit_rejects_unknown_type_and_empty_items(): void

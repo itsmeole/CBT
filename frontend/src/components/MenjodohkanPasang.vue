@@ -64,6 +64,9 @@ function lepas(kiriId: string | number) {
   emit('update:modelValue', lepaskan(props.modelValue, kiriId))
 }
 
+/** Item bermedia/tabel/kode butuh lebar: di layar sempit kedua daftar disusun bertumpuk. */
+const adaMedia = computed(() => [...props.kiri, ...props.kanan].some((b) => /<(img|table|pre|audio)\b/i.test(b.konten)))
+
 const jumlahPasangan = computed(() => props.kiri.filter((k) => String(k.id) in props.modelValue).length)
 </script>
 
@@ -74,7 +77,7 @@ const jumlahPasangan = computed(() => props.kiri.filter((k) => String(k.id) in p
       <p class="shrink-0 font-bold tabular-nums text-slate-600" role="status">{{ jumlahPasangan }}/{{ kiri.length }}</p>
     </div>
 
-    <div class="grid grid-cols-2 gap-2.5">
+    <div class="grid gap-2.5 md:gap-4" :class="adaMedia ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-2'">
       <ul class="space-y-2" aria-label="Item kiri">
         <li v-for="(k, i) in kiri" :key="k.id">
           <div
@@ -99,7 +102,7 @@ const jumlahPasangan = computed(() => props.kiri.filter((k) => String(k.id) in p
                 :class="String(k.id) in modelValue ? warnaKiri(i).lencana : 'bg-slate-500'"
                 >{{ i + 1 }}</span
               >
-              <span class="min-w-0 text-[15px] leading-snug text-slate-800" dir="auto" v-html="renderMathInHtml(k.konten)"></span>
+              <span class="konten-soal min-w-0 flex-1 text-[15px] leading-snug text-slate-800 md:text-base [&_img]:max-h-40" dir="auto" v-html="renderMathInHtml(k.konten)"></span>
             </button>
             <button
               v-if="String(k.id) in modelValue"
@@ -134,7 +137,7 @@ const jumlahPasangan = computed(() => props.kiri.filter((k) => String(k.id) in p
               :class="warnaKiri(pasanganKanan(r.id)).lencana"
               >{{ pasanganKanan(r.id) + 1 }}</span
             >
-            <span class="min-w-0 text-[15px] leading-snug text-slate-800" dir="auto" v-html="renderMathInHtml(r.konten)"></span>
+            <span class="konten-soal min-w-0 flex-1 text-[15px] leading-snug text-slate-800 md:text-base [&_img]:max-h-40" dir="auto" v-html="renderMathInHtml(r.konten)"></span>
           </button>
         </li>
       </ul>

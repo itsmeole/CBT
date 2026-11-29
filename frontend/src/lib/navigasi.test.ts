@@ -7,7 +7,7 @@ describe('navigasi staf', () => {
     const master = menu.find((m) => m.nama === 'Master Data')!
     const jadwal = menu.find((m) => m.nama === 'Jadwal & Paket Ujian')!
     expect(master.anak?.map((a) => a.nama)).toEqual(
-      ['Siswa', 'Guru', 'Pengampu Mapel', 'Kelas', 'Mata Pelajaran', 'Ruang Ujian', 'Tahun Ajaran']
+      ['Siswa', 'Guru', 'Pengampu Mapel', 'Kelas', 'Mata Pelajaran', 'Ruang Ujian', 'Pemetaan Ruangan', 'Tahun Ajaran']
     )
     expect(jadwal.anak?.map((a) => a.tab)).toEqual(['jadwal', 'paket', 'bobot'])
   })

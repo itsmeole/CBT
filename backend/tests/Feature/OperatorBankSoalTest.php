@@ -46,6 +46,30 @@ class OperatorBankSoalTest extends TestCase
         $this->assertSame($guru->id, BankSoal::first()->guru_id);
     }
 
+    public function test_essay_answer_key_and_rubric_keep_formatting_such_as_superscript_but_are_sanitized(): void
+    {
+        [$mapel] = $this->mapelDenganPengampu();
+        Sanctum::actingAs(User::factory()->role('operator')->create());
+
+        $this->postJson('/api/v1/bank-soal', ['mapel_id' => $mapel->id, 'tipe' => 'essay', 'konten' => 'Hitung.',
+            'kunci' => '<p>Luas = 5 m<sup>2</sup><script>alert(1)</script></p>',
+            'rubrik' => '<p>Skor <strong>2</strong> untuk x<sup>2</sup></p>'])->assertCreated();
+
+        $soal = BankSoal::firstOrFail();
+        $this->assertStringContainsString('m<sup>2</sup>', $soal->kunci);
+        $this->assertStringNotContainsString('<script', $soal->kunci);
+        $this->assertStringContainsString('x<sup>2</sup>', $soal->rubrik);
+    }
+
+    public function test_an_empty_rich_text_editor_does_not_count_as_an_essay_answer_key(): void
+    {
+        [$mapel] = $this->mapelDenganPengampu();
+        Sanctum::actingAs(User::factory()->role('operator')->create());
+
+        $this->postJson('/api/v1/bank-soal', ['mapel_id' => $mapel->id, 'tipe' => 'essay', 'konten' => 'Hitung.', 'kunci' => '<p></p>', 'rubrik' => 'Rubrik'])
+            ->assertStatus(422);
+    }
+
     public function test_operator_can_commit_a_word_import_without_choosing_a_teacher(): void
     {
         [$mapel, $guru] = $this->mapelDenganPengampu();

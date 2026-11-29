@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\JadwalUjian;
+use App\Models\PemetaanRuang;
 use App\Models\PesertaUjian;
 use App\Models\Ruang;
 use App\Models\SesiRuang;
@@ -160,6 +161,83 @@ class PenempatanController extends Controller
         });
 
         return response()->json(['message' => 'Penempatan peserta berhasil disimpan.', 'data' => $hasil], 201);
+    }
+
+    /**
+     * Tambahkan siswa yang baru dibuat/dipetakan setelah penempatan jadwal ini disimpan ke sesi ruangnya yang sudah ada.
+     * Hanya siswa dari kelas yang sudah ikut jadwal ini; ruang mengikuti pemetaan ruangan. Penempatan yang sudah ada
+     * tidak diubah. Siswa yang tidak bisa ditambahkan dilaporkan beserta alasannya.
+     */
+    public function sinkron(Request $request, int $jadwalId): JsonResponse
+    {
+        $jadwal = JadwalUjian::findOrFail($jadwalId);
+        $sesiList = SesiRuang::where('jadwal_ujian_id', $jadwal->id)->withCount('pesertaUjian')->orderBy('sesi_ke')->orderBy('id')->get();
+        if ($sesiList->isEmpty()) {
+            return $this->error('NO_PLACEMENT', 'Jadwal ini belum memiliki penempatan. Buat penempatan terlebih dahulu.', 422);
+        }
+
+        $pesertaJadwal = PesertaUjian::whereIn('sesi_ruang_id', $sesiList->pluck('id'));
+        $kelasIds = Siswa::whereIn('id', (clone $pesertaJadwal)->select('siswa_id'))->pluck('kelas_id')->unique();
+        $kandidat = Siswa::with('user:id,name')
+            ->whereIn('kelas_id', $kelasIds)
+            ->whereNotIn('id', (clone $pesertaJadwal)->select('siswa_id'))
+            ->orderBy('kelas_id')->orderBy('id')
+            ->get();
+        $pemetaan = PemetaanRuang::where('tahun_ajaran_id', $jadwal->tahun_ajaran_id)
+            ->whereIn('siswa_id', $kandidat->pluck('id'))
+            ->pluck('ruang_id', 'siswa_id');
+        $ruangMap = Ruang::whereIn('id', $pemetaan->values()->unique())->get()->keyBy('id');
+
+        $ditambahkan = 0;
+        $dilewati = [];
+        DB::transaction(function () use ($kandidat, $pemetaan, $ruangMap, $sesiList, $jadwal, $request, &$ditambahkan, &$dilewati): void {
+            $terisi = $sesiList->pluck('peserta_ujian_count', 'id')->map(fn ($n): int => (int) $n)->all();
+            foreach ($kandidat as $siswa) {
+                $nama = $siswa->user?->name ?? $siswa->nis;
+                $ruangId = $pemetaan[$siswa->id] ?? null;
+                if ($ruangId === null) {
+                    $dilewati[] = ['nama' => $nama, 'alasan' => 'Belum dipetakan ke ruang (atur di Master Data > Pemetaan Ruangan)'];
+
+                    continue;
+                }
+                $ruang = $ruangMap[$ruangId];
+                $sesiRuang = $sesiList->where('ruang_id', $ruangId);
+                if ($sesiRuang->isEmpty()) {
+                    $dilewati[] = ['nama' => $nama, 'alasan' => "{$ruang->nama} tidak memiliki sesi pada jadwal ini"];
+
+                    continue;
+                }
+
+                $sesi = $sesiRuang->first(function (SesiRuang $s) use ($terisi, $jadwal, $ruang): bool {
+                    $lain = $this->terisiJadwalLain($jadwal, (int) $s->ruang_id, substr((string) $s->jam_mulai, 0, 5), substr((string) $s->jam_akhir, 0, 5));
+
+                    return $ruang->kapasitas >= $terisi[$s->id] + $lain + 1;
+                });
+                if (! $sesi) {
+                    $dilewati[] = ['nama' => $nama, 'alasan' => "{$ruang->nama} sudah penuh"];
+
+                    continue;
+                }
+                if ($this->siswaBentrok($jadwal, [$siswa->id], substr((string) $sesi->jam_mulai, 0, 5), substr((string) $sesi->jam_akhir, 0, 5)) > 0) {
+                    $dilewati[] = ['nama' => $nama, 'alasan' => 'Sudah punya ujian lain yang waktunya bertabrakan'];
+
+                    continue;
+                }
+
+                PesertaUjian::create(['siswa_id' => $siswa->id, 'sesi_ruang_id' => $sesi->id, 'status' => 'belum_login', 'hadir' => false]);
+                $terisi[$sesi->id]++;
+                $ditambahkan++;
+            }
+
+            if ($ditambahkan > 0) {
+                $this->auditLog->record($request->user(), 'jadwal.penempatan_disinkronkan', 'jadwal_ujian', $jadwal->id, ['ditambahkan' => $ditambahkan], $request);
+            }
+        });
+
+        return response()->json([
+            'message' => $ditambahkan > 0 ? "{$ditambahkan} siswa ditambahkan ke sesi yang sudah ada." : 'Tidak ada siswa baru yang dapat ditambahkan.',
+            'data' => ['ditambahkan' => $ditambahkan, 'dilewati' => $dilewati],
+        ]);
     }
 
     public function destroy(Request $request, int $jadwalId): JsonResponse

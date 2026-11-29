@@ -167,7 +167,8 @@ class Fase3Test extends TestCase
         ]);
         $storedPath = LaporanPdf::findOrFail($reportId)->file_path;
         Storage::disk('local')->assertExists($storedPath);
-        $this->assertStringStartsWith('%PDF-', Storage::disk('local')->get($storedPath));
+        $this->assertStringEndsWith('.xlsx', $storedPath);
+        $this->assertStringStartsWith('PK', Storage::disk('local')->get($storedPath), 'Berkas xlsx adalah arsip zip.');
 
         $this->actingAs(User::factory()->role('operator')->create(), 'sanctum')
             ->getJson("/api/v1/laporan-pdf/{$reportId}")
@@ -176,7 +177,7 @@ class Fase3Test extends TestCase
         $download = $this->actingAs($operator, 'sanctum')
             ->get("/api/v1/laporan-pdf/{$reportId}")
             ->assertOk()
-            ->assertHeader('content-type', 'application/pdf');
+            ->assertHeader('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 
         foreach (['kartu-peserta', 'berita-acara'] as $jenisDihapus) {
             $this->actingAs($operator, 'sanctum')

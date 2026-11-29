@@ -8,6 +8,7 @@ use App\Models\Siswa;
 use App\Models\TahunAjaran;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Route;
 use Tests\TestCase;
 
@@ -28,6 +29,19 @@ class AuthTest extends TestCase
         $this->withToken($token)->getJson('/api/v1/me')->assertOk()->assertJsonPath('user.username', 'siswa1');
         $this->withToken($token)->postJson('/api/v1/auth/logout')->assertOk();
         $this->assertDatabaseCount('personal_access_tokens', 0);
+    }
+
+    public function test_login_upgrades_a_low_cost_password_hash_to_the_standard_cost(): void
+    {
+        $user = User::factory()->create(['username' => 'siswa1']);
+        $user->forceFill(['password' => Hash::make('password', ['rounds' => 4])])->saveQuietly();
+        $this->assertSame(4, password_get_info($user->fresh()->password)['options']['cost']);
+        Hash::driver('bcrypt')->setRounds(6);
+
+        $this->login()->assertOk();
+
+        $this->assertSame(6, password_get_info($user->fresh()->password)['options']['cost']);
+        $this->login()->assertStatus(409);
     }
 
     public function test_wrong_password_and_inactive_user_rejected(): void

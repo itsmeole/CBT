@@ -7,6 +7,7 @@ use App\Models\Guru;
 use App\Models\GuruMapel;
 use App\Models\Kelas;
 use App\Models\Mapel;
+use App\Models\PemetaanRuang;
 use App\Models\Ruang;
 use App\Models\Siswa;
 use App\Models\TahunAjaran;
@@ -136,7 +137,13 @@ class MasterDataController extends Controller
     public function destroyTahunAjaran(int $id): JsonResponse
     {
         $ta = TahunAjaran::findOrFail($id);
-        $ta->delete();
+        if ($tolak = $this->tolakJikaDipakai('Tahun ajaran', [
+            'kelas' => ['kelas', 'tahun_ajaran_id', $id],
+            'jadwal ujian' => ['jadwal_ujian', 'tahun_ajaran_id', $id],
+        ])) {
+            return $tolak;
+        }
+        $ta->forceDelete();
 
         return response()->json(['message' => 'Tahun ajaran berhasil dihapus.']);
     }
@@ -188,7 +195,10 @@ class MasterDataController extends Controller
     public function destroyKelas(int $id): JsonResponse
     {
         $kelas = Kelas::findOrFail($id);
-        $kelas->delete();
+        if ($tolak = $this->tolakJikaDipakai('Kelas', ['siswa' => ['siswa', 'kelas_id', $id]])) {
+            return $tolak;
+        }
+        $kelas->forceDelete();
 
         return response()->json(['message' => 'Kelas berhasil dihapus.']);
     }
@@ -298,10 +308,20 @@ class MasterDataController extends Controller
     {
         $siswa = Siswa::findOrFail($id);
         $user = $siswa->user;
-        DB::transaction(function () use ($siswa, $user): void {
-            $siswa->delete();
+        $punyaRiwayat = DB::table('peserta_ujian')->where('siswa_id', $siswa->id)->exists();
+        DB::transaction(function () use ($siswa, $user, $punyaRiwayat): void {
+            PemetaanRuang::where('siswa_id', $siswa->id)->delete();
             if ($user) {
                 $this->nonaktifkanAkun($user);
+            }
+            if ($punyaRiwayat) {
+                // Riwayat ujian dipertahankan; kunci unik dilepas agar NIS/username dapat dipakai lagi.
+                $siswa->update(['nis' => $this->kunciTerlepas($siswa->nis, $siswa->id, 30)]);
+                $siswa->delete();
+                $user?->update(['username' => $this->kunciTerlepas($user->username, $user->id, 100)]);
+            } else {
+                $siswa->forceDelete();
+                $user?->forceDelete();
             }
         });
 
@@ -423,10 +443,22 @@ class MasterDataController extends Controller
     {
         $guru = Guru::findOrFail($id);
         $user = $guru->user;
-        DB::transaction(function () use ($guru, $user): void {
-            $guru->delete();
+        $punyaRiwayat = DB::table('bank_soal')->where('guru_id', $guru->id)->exists()
+            || DB::table('paket_soal')->where('guru_id', $guru->id)->exists()
+            || DB::table('pengawas_sesi')->where('guru_id', $guru->id)->exists();
+        DB::transaction(function () use ($guru, $user, $punyaRiwayat): void {
             if ($user) {
                 $this->nonaktifkanAkun($user);
+            }
+            if ($punyaRiwayat) {
+                if ($guru->nip !== null) {
+                    $guru->update(['nip' => $this->kunciTerlepas($guru->nip, $guru->id, 50)]);
+                }
+                $guru->delete();
+                $user?->update(['username' => $this->kunciTerlepas($user->username, $user->id, 100)]);
+            } else {
+                $guru->forceDelete();
+                $user?->forceDelete();
             }
         });
 
@@ -480,7 +512,14 @@ class MasterDataController extends Controller
     public function destroyMapel(int $id): JsonResponse
     {
         $mapel = Mapel::findOrFail($id);
-        $mapel->delete();
+        if ($tolak = $this->tolakJikaDipakai('Mata pelajaran', [
+            'bank soal' => ['bank_soal', 'mapel_id', $id],
+            'paket soal' => ['paket_soal', 'mapel_id', $id],
+            'jadwal ujian' => ['jadwal_ujian', 'mapel_id', $id],
+        ])) {
+            return $tolak;
+        }
+        $mapel->forceDelete();
 
         return response()->json(['message' => 'Mata pelajaran berhasil dihapus.']);
     }
@@ -585,6 +624,7 @@ class MasterDataController extends Controller
     public function storeRuang(Request $request): JsonResponse
     {
         $validated = $request->validate([
+            'kode' => 'nullable|string|max:20',
             'nama' => 'required|string|max:50',
             'kapasitas' => 'required|integer|min:1',
         ]);
@@ -598,6 +638,7 @@ class MasterDataController extends Controller
     {
         $ruang = Ruang::findOrFail($id);
         $validated = $request->validate([
+            'kode' => 'nullable|string|max:20',
             'nama' => 'sometimes|required|string|max:50',
             'kapasitas' => 'sometimes|required|integer|min:1',
         ]);
@@ -610,9 +651,45 @@ class MasterDataController extends Controller
     public function destroyRuang(int $id): JsonResponse
     {
         $ruang = Ruang::findOrFail($id);
-        $ruang->delete();
+        if ($tolak = $this->tolakJikaDipakai('Ruang', ['sesi ujian' => ['sesi_ruang', 'ruang_id', $id]])) {
+            return $tolak;
+        }
+        $ruang->forceDelete();
 
         return response()->json(['message' => 'Ruang ujian berhasil dihapus.']);
+    }
+
+    /**
+     * Tolak penghapusan permanen bila masih dipakai data lain (relasi database bersifat cascade,
+     * sehingga menghapusnya diam-diam akan ikut menghapus soal, jadwal, dan nilai).
+     *
+     * @param  array<string, array{0: string, 1: string, 2: int}>  $penahan  label => [tabel, kolom, id]
+     */
+    private function tolakJikaDipakai(string $nama, array $penahan): ?JsonResponse
+    {
+        $dipakai = [];
+        foreach ($penahan as $label => [$tabel, $kolom, $id]) {
+            $jumlah = DB::table($tabel)->where($kolom, $id)->count();
+            if ($jumlah > 0) {
+                $dipakai[] = $jumlah.' '.$label;
+            }
+        }
+        if ($dipakai === []) {
+            return null;
+        }
+
+        return response()->json(['error' => [
+            'code' => 'VALIDATION_ERROR',
+            'message' => $nama.' tidak dapat dihapus karena masih dipakai oleh '.implode(', ', $dipakai).'. Hapus atau pindahkan data tersebut terlebih dahulu.',
+        ]], 422);
+    }
+
+    /** Mengubah nilai kolom unik milik data yang diarsipkan agar nilai aslinya bebas dipakai lagi. */
+    private function kunciTerlepas(string $nilai, int $id, int $panjangMaks): string
+    {
+        $akhiran = '~hapus'.$id;
+
+        return mb_substr($nilai, 0, $panjangMaks - strlen($akhiran)).$akhiran;
     }
 
     private function nonaktifkanAkun(User $user): void

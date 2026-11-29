@@ -12,6 +12,8 @@ interface BarisNilai {
   nis: string
   kelas: string
   status_peserta: string
+  /** Tidak pernah memulai ujian hingga sesinya berakhir: nilai 0 dihitung otomatis. */
+  tidak_mengerjakan?: boolean
   nilai_status: string | null
   total: string | null
   maksimal: string | null
@@ -30,7 +32,8 @@ const tampil = computed(() => {
   return k ? baris.value.filter((b) => b.nama_siswa?.toLowerCase().includes(k) || b.nis?.includes(k)) : baris.value
 })
 const menunggu = computed(() => baris.value.filter((b) => b.status_peserta === 'selesai' && b.nilai_status !== 'final').length)
-const final = computed(() => baris.value.filter((b) => b.nilai_status === 'final').length)
+const final = computed(() => baris.value.filter((b) => b.nilai_status === 'final' && !b.tidak_mengerjakan).length)
+const tidakMengerjakan = computed(() => baris.value.filter((b) => b.tidak_mengerjakan).length)
 
 async function muatNilai() {
   if (!jadwalId.value) return
@@ -69,6 +72,7 @@ watch([jadwalId, kelasId], muatNilai)
         <template #ringkasan>
           <span class="rounded-full bg-emerald-100 px-2.5 py-1 font-semibold text-emerald-800">Final: <strong>{{ final }}</strong></span>
           <span class="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-800">Menunggu koreksi essay: <strong>{{ menunggu }}</strong></span>
+          <span v-if="tidakMengerjakan" class="rounded-full bg-red-100 px-2.5 py-1 font-semibold text-red-800">Tidak mengerjakan: <strong>{{ tidakMengerjakan }}</strong></span>
           <span class="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-700">Total peserta: <strong>{{ baris.length }}</strong></span>
         </template>
       </FilterJadwal>
@@ -93,7 +97,8 @@ watch([jadwalId, kelasId], muatNilai)
               <td class="px-3 py-2 text-right">{{ b.total ?? '-' }} / {{ b.maksimal ?? '-' }}</td>
               <td class="px-3 py-2 text-right font-bold">{{ b.nilai_akhir ?? '-' }}</td>
               <td class="px-3 py-2">
-                <span class="rounded-full px-2 py-0.5 text-xs font-semibold" :class="labelStatusNilai(b.nilai_status, b.status_peserta).kelas">
+                <span v-if="b.tidak_mengerjakan" class="rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">Tidak mengerjakan</span>
+                <span v-else class="rounded-full px-2 py-0.5 text-xs font-semibold" :class="labelStatusNilai(b.nilai_status, b.status_peserta).kelas">
                   {{ labelStatusNilai(b.nilai_status, b.status_peserta).teks }}
                 </span>
               </td>

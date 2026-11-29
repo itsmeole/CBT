@@ -5,12 +5,15 @@ namespace App\Http\Controllers;
 use App\Models\JadwalUjian;
 use App\Models\PesertaUjian;
 use App\Services\OtorisasiCbtService;
+use App\Services\PengerjaanUjianService;
+use App\Services\PenilaianService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class NilaiController extends Controller
 {
-    public function __construct(private readonly OtorisasiCbtService $otorisasi) {}
+    public function __construct(private readonly OtorisasiCbtService $otorisasi, private readonly PenilaianService $penilaian) {}
 
     public function index(Request $request): JsonResponse
     {
@@ -28,6 +31,8 @@ class NilaiController extends Controller
             ], 403);
         }
 
+        app(PengerjaanUjianService::class)->submitKedaluwarsa($jadwal->sesiRuang()->pluck('id')->all());
+
         $pesertaQuery = PesertaUjian::query()
             ->with(['siswa.user', 'siswa.kelas', 'nilai'])
             ->whereHas('sesiRuang', fn ($query) => $query->where('jadwal_ujian_id', $jadwal->id));
@@ -43,17 +48,25 @@ class NilaiController extends Controller
             $pesertaQuery->whereHas('siswa', fn ($query) => $query->where('kelas_id', $kelasId));
         }
 
-        $rows = $pesertaQuery->orderBy('id')->get()->map(fn (PesertaUjian $peserta): array => [
-            'peserta_id' => $peserta->id,
-            'nama_siswa' => $peserta->siswa?->user?->name,
-            'nis' => $peserta->siswa?->nis,
-            'kelas' => $peserta->siswa?->kelas?->nama,
-            'status_peserta' => $peserta->status,
-            'nilai_status' => $peserta->nilai?->status,
-            'total' => $peserta->nilai?->total,
-            'maksimal' => $peserta->nilai?->maksimal,
-            'nilai_akhir' => $peserta->nilai?->nilai_akhir,
-        ]);
+        $maksimal = null;
+        $sekarang = Carbon::now('Asia/Jakarta');
+        $rows = $pesertaQuery->with('sesiRuang.jadwalUjian')->orderBy('id')->get()->map(function (PesertaUjian $peserta) use (&$maksimal, $sekarang): array {
+            $nol = $this->penilaian->nilaiTidakMengerjakan($peserta, $maksimal, $sekarang);
+            $maksimal ??= $nol['maksimal'] ?? null;
+
+            return [
+                'peserta_id' => $peserta->id,
+                'nama_siswa' => $peserta->siswa?->user?->name,
+                'nis' => $peserta->siswa?->nis,
+                'kelas' => $peserta->siswa?->kelas?->nama,
+                'status_peserta' => $peserta->status,
+                'tidak_mengerjakan' => $nol !== null,
+                'nilai_status' => $nol ? 'final' : $peserta->nilai?->status,
+                'total' => $nol['total'] ?? $peserta->nilai?->total,
+                'maksimal' => $nol['maksimal'] ?? $peserta->nilai?->maksimal,
+                'nilai_akhir' => $nol['nilai_akhir'] ?? $peserta->nilai?->nilai_akhir,
+            ];
+        });
 
         return response()->json(['data' => $rows]);
     }

@@ -5,6 +5,7 @@ import { apiClient } from '@/api/client'
 import { useUjianStore, type PesertaStatus } from '@/stores/ujian'
 import MenjodohkanPasang from '@/components/MenjodohkanPasang.vue'
 import { renderMathInHtml } from '@/lib/katex'
+import { pasangTutupKeyboardSaatKetuk } from '@/lib/keyboard'
 import { antrekanJawaban, bersihkanSemua } from '@/lib/offlineQueue'
 import { kirimLock, kosongkanAntrean, type HasilSinkron } from '@/lib/syncEngine'
 import {
@@ -350,9 +351,13 @@ onMounted(() => {
   window.addEventListener('blur', onBlur)
   window.addEventListener('offline', onOffline)
   window.addEventListener('online', onOnline)
+  lepasTutupKeyboard = pasangTutupKeyboardSaatKetuk()
 })
 
+let lepasTutupKeyboard: (() => void) | null = null
+
 onUnmounted(() => {
+  lepasTutupKeyboard?.()
   if (tickTimer) clearInterval(tickTimer)
   if (saveDebounceTimer) clearTimeout(saveDebounceTimer)
 
@@ -440,7 +445,7 @@ onUnmounted(() => {
           </label>
         </div>
 
-        <div class="prose prose-base max-w-none text-slate-800 text-[16px] leading-relaxed" dir="auto" v-html="renderMathInHtml(currentSoal.konten)"></div>
+        <div class="konten-soal prose prose-base max-w-none text-slate-800 text-[16px] leading-relaxed" dir="auto" v-html="renderMathInHtml(currentSoal.konten)"></div>
 
         <!-- 1. Pilihan Ganda -->
         <div v-if="currentSoal.tipe === 'pg'" class="space-y-2 pt-2">
@@ -457,13 +462,13 @@ onUnmounted(() => {
             >
               {{ String.fromCharCode(65 + oIdx) }}
             </div>
-            <div class="text-[16px] flex-1" dir="auto" v-html="renderMathInHtml(opsi.konten)"></div>
+            <div class="konten-soal text-[16px] flex-1" dir="auto" v-html="renderMathInHtml(opsi.konten)"></div>
           </div>
         </div>
 
         <!-- 2. PG Kompleks -->
         <div v-if="currentSoal.tipe === 'pg_kompleks'" class="space-y-2 pt-2">
-          <p class="text-xs font-semibold text-slate-500 italic">Pilih satu atau lebih jawaban yang benar:</p>
+          <p class="text-xs font-semibold text-slate-500 italic">Pilih satu atau lebih jawaban yang benar. Memilih opsi yang salah akan mengurangi nilai.</p>
           <div
             v-for="(opsi, oIdx) in currentSoal.opsi"
             :key="opsi.id"
@@ -477,7 +482,7 @@ onUnmounted(() => {
               class="h-5 w-5 rounded text-brand-600 pointer-events-none shrink-0"
             />
             <span class="font-bold text-xs text-slate-500 shrink-0">{{ String.fromCharCode(65 + oIdx) }}.</span>
-            <div class="text-[16px] flex-1" dir="auto" v-html="renderMathInHtml(opsi.konten)"></div>
+            <div class="konten-soal text-[16px] flex-1" dir="auto" v-html="renderMathInHtml(opsi.konten)"></div>
           </div>
         </div>
 
@@ -485,7 +490,7 @@ onUnmounted(() => {
         <div v-if="currentSoal.tipe === 'benar_salah'" class="space-y-3 pt-2">
           <p class="text-xs font-semibold text-slate-500 italic">Tentukan nilai kebenaran untuk tiap pernyataan:</p>
           <div v-for="opsi in currentSoal.opsi" :key="opsi.id" class="rounded-xl border border-slate-200 p-3 bg-slate-50 space-y-2">
-            <div class="text-[15px] font-medium text-slate-800" dir="auto" v-html="renderMathInHtml(opsi.konten)"></div>
+            <div class="konten-soal text-[15px] font-medium text-slate-800" dir="auto" v-html="renderMathInHtml(opsi.konten)"></div>
             <div class="flex gap-2">
               <button
                 type="button"
@@ -525,6 +530,7 @@ onUnmounted(() => {
             :value="(answers[currentSoal.soalId] as string) ?? ''"
             @input="onEssayInput"
             rows="6"
+            dir="auto"
             placeholder="Ketik uraian jawaban di sini..."
             class="input text-[16px] leading-relaxed p-3 select-text"
           ></textarea>

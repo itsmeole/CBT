@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { EditorContent, Node, mergeAttributes, useEditor } from '@tiptap/vue-3'
+import { EditorContent, Mark, Node, mergeAttributes, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import Image from '@tiptap/extension-image'
 import Subscript from '@tiptap/extension-subscript'
 import Superscript from '@tiptap/extension-superscript'
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
 import { renderLatex } from '@/lib/katex'
+import { apiClient } from '@/api/client'
 
 /**
  * Editor soal (FR-FE-101). Hanya menghasilkan tag yang diizinkan sanitizer BE
- * (p, br, strong, em, u, sub, sup, ul, ol, li, table, img, audio). Komponen ini dimuat lazy
+ * (p, br, strong, em, u, sub, sup, mark, code, pre, ul, ol, li, table, img, audio). Komponen ini dimuat lazy
  * hanya di halaman staf agar tidak masuk bundle siswa (NFR-FE-02).
  */
-const props = withDefaults(defineProps<{ modelValue: string; placeholder?: string }>(), {
-  placeholder: 'Tuliskan teks di sini...'
+const props = withDefaults(defineProps<{ modelValue: string; placeholder?: string; kompak?: boolean }>(), {
+  placeholder: 'Tuliskan teks di sini...',
+  kompak: false
 })
 const emit = defineEmits<{ (e: 'update:modelValue', value: string): void }>()
 
@@ -34,6 +36,25 @@ const AudioNode = Node.create({
   }
 })
 
+/** Sorotan teks (mis. menandai kata penting atau harakat pada soal Bahasa Arab). Disimpan sebagai <mark>. */
+const Sorot = Mark.create({
+  name: 'sorot',
+  parseHTML() {
+    return [{ tag: 'mark' }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['mark', mergeAttributes(HTMLAttributes), 0]
+  },
+  addCommands() {
+    return {
+      toggleSorot:
+        () =>
+        ({ commands }: { commands: { toggleMark: (nama: string) => boolean } }) =>
+          commands.toggleMark('sorot')
+    } as never
+  }
+})
+
 function normalisasi(html: string): string {
   return html === '<p></p>' ? '' : html
 }
@@ -41,7 +62,8 @@ function normalisasi(html: string): string {
 const editor = useEditor({
   content: props.modelValue,
   extensions: [
-    StarterKit.configure({ link: false, heading: false, blockquote: false, codeBlock: false, code: false, horizontalRule: false, strike: false }),
+    StarterKit.configure({ link: false, heading: false, blockquote: false, horizontalRule: false, strike: false }),
+    Sorot,
     Subscript,
     Superscript,
     Image.configure({ inline: false }),
@@ -53,7 +75,7 @@ const editor = useEditor({
   ],
   editorProps: {
     attributes: {
-      class: 'min-h-32 max-w-none p-3 text-sm leading-relaxed text-slate-800 focus:outline-none',
+      class: `${props.kompak ? 'min-h-12' : 'min-h-32'} max-w-none p-3 text-sm leading-relaxed text-slate-800 focus:outline-none`,
       dir: 'auto',
       'aria-label': props.placeholder
     }
@@ -96,12 +118,41 @@ defineExpose({
   }
 })
 
+// ---------- Unggah gambar/audio langsung dari editor (dipakai juga oleh editor opsi jawaban) ----------
+const inputMedia = ref<HTMLInputElement | null>(null)
+const mengunggah = ref(false)
+const galatMedia = ref('')
+
+async function pilihMedia(e: Event) {
+  const input = e.target as HTMLInputElement
+  const berkas = input.files?.[0]
+  input.value = ''
+  if (!berkas) return
+  mengunggah.value = true
+  galatMedia.value = ''
+  try {
+    const fd = new FormData()
+    fd.append('file', berkas)
+    const res = await apiClient.post('/media', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+    const url: string = res.data.data.url
+    if (/\.(mp3|m4a)$/i.test(url)) editor.value?.chain().focus().insertContent({ type: 'audio', attrs: { src: url } }).run()
+    else editor.value?.chain().focus().setImage({ src: url, alt: 'Gambar soal' }).run()
+  } catch (err) {
+    galatMedia.value = err instanceof Error ? err.message : 'Gagal mengunggah media.'
+  } finally {
+    mengunggah.value = false
+  }
+}
+
 const tombol = [
   { label: 'B', judul: 'Tebal', aksi: 'toggleBold', aktif: 'bold', kelas: 'font-bold' },
   { label: 'I', judul: 'Miring', aksi: 'toggleItalic', aktif: 'italic', kelas: 'italic' },
   { label: 'U', judul: 'Garis bawah', aksi: 'toggleUnderline', aktif: 'underline', kelas: 'underline' },
   { label: 'x₂', judul: 'Subskrip', aksi: 'toggleSubscript', aktif: 'subscript', kelas: '' },
   { label: 'x²', judul: 'Superskrip', aksi: 'toggleSuperscript', aktif: 'superscript', kelas: '' },
+  { label: 'Sorot', judul: 'Beri sorotan pada teks terpilih', aksi: 'toggleSorot', aktif: 'sorot', kelas: '' },
+  { label: '</>', judul: 'Kode dalam baris', aksi: 'toggleCode', aktif: 'code', kelas: 'font-mono' },
+  { label: 'Blok kode', judul: 'Blok kode program', aksi: 'toggleCodeBlock', aktif: 'codeBlock', kelas: 'font-mono' },
   { label: '• List', judul: 'Daftar poin', aksi: 'toggleBulletList', aktif: 'bulletList', kelas: '' },
   { label: '1. List', judul: 'Daftar bernomor', aksi: 'toggleOrderedList', aktif: 'orderedList', kelas: '' }
 ] as const
@@ -137,7 +188,18 @@ function jalankan(aksi: (typeof tombol)[number]['aksi']) {
       </template>
       <span class="mx-1 h-5 w-px bg-slate-300" aria-hidden="true"></span>
       <button type="button" class="min-h-8 rounded-lg px-2 text-xs font-semibold text-brand-700 hover:bg-brand-50" @click="tampilRumus = !tampilRumus">Σ Rumus</button>
+      <button
+        type="button"
+        class="min-h-8 rounded-lg px-2 text-xs font-semibold text-brand-700 hover:bg-brand-50 disabled:opacity-60"
+        :disabled="mengunggah"
+        title="Sisipkan gambar atau audio"
+        @click="inputMedia?.click()"
+      >
+        {{ mengunggah ? 'Mengunggah...' : 'Gambar / Audio' }}
+      </button>
+      <input ref="inputMedia" type="file" accept="image/jpeg,image/png,image/webp,audio/mpeg,audio/mp4,.mp3,.m4a" class="hidden" data-testid="input-media" @change="pilihMedia" />
     </div>
+    <p v-if="galatMedia" class="border-b border-red-100 bg-red-50 px-3 py-1.5 text-xs text-red-700" role="alert">{{ galatMedia }}</p>
 
     <div v-if="tampilRumus" class="space-y-2 border-b border-slate-200 bg-brand-50/40 p-3">
       <label class="block text-xs font-semibold text-slate-700">
@@ -178,6 +240,34 @@ function jalankan(aksi: (typeof tombol)[number]['aksi']) {
   max-width: 100%;
   height: auto;
   border-radius: 0.5rem;
+}
+:deep(.tiptap mark) {
+  background: #fde68a;
+  border-radius: 0.2rem;
+  padding: 0 0.15rem;
+}
+:deep(.tiptap code) {
+  background: #f1f5f9;
+  border-radius: 0.25rem;
+  padding: 0.05rem 0.3rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+}
+:deep(.tiptap pre) {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: 0.5rem;
+  margin: 0.5rem 0;
+  overflow-x: auto;
+  padding: 0.6rem 0.8rem;
+  direction: ltr;
+  text-align: left;
+}
+:deep(.tiptap pre code) {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  white-space: pre;
 }
 :deep(.tiptap ul) {
   list-style: disc;

@@ -179,7 +179,7 @@ const LABEL_AKSI: Record<string, string> = {
   'ujian.dikirim_otomatis': 'Ujian dikirim otomatis (waktu habis)',
   'sesi.kehadiran_diperbarui': 'Memperbarui kehadiran',
   'essay.dikoreksi': 'Mengoreksi essay',
-  'laporan_pdf.diminta': 'Meminta dokumen PDF',
+  'laporan_pdf.diminta': 'Meminta dokumen cetak (Excel)',
   'lock_threshold.updated': 'Mengubah ambang kunci',
   'import.excel.diajukan': 'Mengimpor data Excel',
   'jadwal.penempatan_dibuat': 'Menempatkan peserta ke ruang',

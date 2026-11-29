@@ -1,7 +1,7 @@
 import type { Role } from '@/types/auth'
 
 export type IkonMenu = 'dashboard' | 'users' | 'book' | 'calendar' | 'control'
-export type IkonAnak = 'siswa' | 'guru' | 'pengampu' | 'kelas' | 'mapel' | 'ruang' | 'tahun' | 'jadwal' | 'paket' | 'bobot'
+export type IkonAnak = 'siswa' | 'guru' | 'pengampu' | 'kelas' | 'mapel' | 'ruang' | 'tahun' | 'jadwal' | 'paket' | 'bobot' | 'pemetaan'
 
 export interface MenuAnak {
   nama: string
@@ -48,6 +48,8 @@ export const PATH_IKON: Record<IkonMenu | IkonAnak, string> = {
     'M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 0 1 2.25-2.25h13.5A2.25 2.25 0 0 1 21 7.5v11.25m-18 0A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75m-18 0v-7.5A2.25 2.25 0 0 1 5.25 9h13.5A2.25 2.25 0 0 1 21 11.25v7.5',
   paket:
     'm20.25 7.5-.625 10.632a2.25 2.25 0 0 1-2.247 2.118H6.622a2.25 2.25 0 0 1-2.247-2.118L3.75 7.5M10 11.25h4M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125Z',
+  pemetaan:
+    'M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z',
   bobot:
     'M12 3v17.25m0 0c-1.472 0-2.882.265-4.185.75M12 20.25c1.472 0 2.882.265 4.185.75M18.75 4.97A48.416 48.416 0 0 0 12 4.5c-2.291 0-4.545.16-6.75.47m13.5 0c1.01.143 2.01.317 3 .52m-3-.52 2.62 10.726c.122.499-.106 1.028-.589 1.202a5.988 5.988 0 0 1-2.031.352 5.988 5.988 0 0 1-2.031-.352c-.483-.174-.711-.703-.59-1.202L18.75 4.971Zm-16.5.52c.99-.203 1.99-.377 3-.52m0 0 2.62 10.726c.122.499-.106 1.028-.589 1.202a5.989 5.989 0 0 1-2.031.352 5.989 5.989 0 0 1-2.031-.352c-.483-.174-.711-.703-.59-1.202L5.25 4.971Z'
 }
@@ -59,6 +61,7 @@ export const TAB_MASTER: MenuAnak[] = [
   { nama: 'Kelas', ikon: 'kelas', tab: 'kelas' },
   { nama: 'Mata Pelajaran', ikon: 'mapel', tab: 'mapel' },
   { nama: 'Ruang Ujian', ikon: 'ruang', tab: 'ruang' },
+  { nama: 'Pemetaan Ruangan', ikon: 'pemetaan', tab: 'pemetaan_ruang' },
   { nama: 'Tahun Ajaran', ikon: 'tahun', tab: 'tahun_ajaran' }
 ]
 
@@ -88,6 +91,7 @@ export function buatMenu(role: Role | null): MenuItem[] {
     { nama: 'Monitoring Pengawas', to: '/staf/monitoring', ikon: 'control', visible: true },
     { nama: 'Koreksi Essay', to: '/staf/koreksi-essay', ikon: 'book', visible: true },
     { nama: 'Rekap Nilai', to: '/staf/nilai', ikon: 'dashboard', visible: true },
+    { nama: 'Periksa Jawaban', to: '/staf/periksa-jawaban', ikon: 'book', visible: true },
     { nama: 'Analisis Butir', to: '/staf/analisis-butir', ikon: 'book', visible: guruAtauSuperadmin },
     { nama: 'Cetak Dokumen', to: '/staf/cetak', ikon: 'dashboard', visible: true },
     { nama: 'Riwayat Aktivitas', to: '/staf/audit-log', ikon: 'users', visible: role === 'superadmin' }

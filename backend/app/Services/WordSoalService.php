@@ -376,11 +376,7 @@ class WordSoalService
         return DB::transaction(function () use ($guruId, $mapelId, $items) {
             $count = 0;
             foreach ($items as $item) {
-                $rawTeks = $item['konten'] ?? $item['teks'] ?? '';
-                $rawTeks = str_replace("\r", '', (string) $rawTeks);
-                if (! str_contains($rawTeks, '<p>') && ! str_contains($rawTeks, '<br')) {
-                    $rawTeks = nl2br($rawTeks);
-                }
+                $rawTeks = $this->susunKonten((string) ($item['konten'] ?? $item['teks'] ?? ''));
                 $sanitizedTeks = HtmlSanitizerService::sanitize($rawTeks);
 
                 $bankSoal = BankSoal::create([
@@ -404,10 +400,7 @@ class WordSoalService
                             $urutanPerSisi[$sisi] = max($urutanPerSisi[$sisi] ?? 0, $urutan);
                         }
 
-                        $rawOpsiKonten = (string) ($opsi['konten'] ?? '');
-                        if (! str_contains($rawOpsiKonten, '<p>') && ! str_contains($rawOpsiKonten, '<br')) {
-                            $rawOpsiKonten = nl2br($rawOpsiKonten);
-                        }
+                        $rawOpsiKonten = $this->susunKonten((string) ($opsi['konten'] ?? ''));
 
                         OpsiSoal::create([
                             'bank_soal_id' => $bankSoal->id,
@@ -431,6 +424,12 @@ class WordSoalService
     private function normalisasiPenanda(string $teks): string
     {
         $teks = str_replace("\xC2\xA0", ' ', $teks);
+        // Penanda yang sebagian dicetak tebal/miring (tag di dalam kurung siku) dikembalikan menjadi teks polos.
+        $teks = (string) preg_replace_callback('/\[[^\[\]\n]{1,60}\]/u', function (array $cocok): string {
+            $polos = strip_tags($cocok[0]);
+
+            return preg_match('/^\[\s*\/?\s*(?:SOAL|OPSI(?:[\s_]*BENAR)?)\s*\]$/iu', $polos) === 1 ? $polos : $cocok[0];
+        }, $teks);
         $teks = (string) preg_replace('/\[\s*(\/?)\s*SOAL\s*\]/iu', '[${1}SOAL]', $teks);
         $teks = (string) preg_replace('/\[\s*OPSI[\s_]*BENAR\s*\]/iu', '[OPSI_BENAR]', $teks);
 
@@ -442,11 +441,19 @@ class WordSoalService
      */
     private function normalisasiBaris(string $baris): string
     {
+        $format = '(?:strong|em|u|sup|sub|mark|code)';
+        // Penanda di awal baris yang dicetak tebal/miring tetap dikenali.
+        $awal = (string) preg_replace('/^(?:<'.$format.'>\s*)+/iu', '', $baris);
+        if (preg_match('/^(?:(?:TIPE|TEKS|KUNCI|RUBRIK|KIRI|KANAN)\s*:|\[OPSI(?:_BENAR)?\])/iu', $awal) === 1) {
+            $baris = $awal;
+        }
+
         $baris = (string) preg_replace_callback(
-            '/^(TIPE|TEKS|KUNCI|RUBRIK|KIRI|KANAN)\s*:[ \t]*/iu',
+            '/^(TIPE|TEKS|KUNCI|RUBRIK|KIRI|KANAN)\s*:(?:\s|<\/'.$format.'>)*/iu',
             fn (array $cocok): string => strtoupper($cocok[1]).': ',
             $baris
         );
+        $baris = (string) preg_replace('/^(\[OPSI(?:_BENAR)?\])(?:\s|<\/'.$format.'>)*/iu', '$1 ', $baris);
 
         return trim($baris);
     }
@@ -470,9 +477,9 @@ class WordSoalService
 
         foreach (explode(self::BATAS_BARIS, $isi) as $baris) {
             $sel = array_map('trim', explode(self::BATAS_SEL, $baris));
-            if (count($sel) < 2 || ! preg_match('/^\[?\s*(TIPE|TEKS|OPSI|KIRI|KANAN|KUNCI|RUBRIK)(?:\s*([0-9a-z]{1,2}))?\s*:?\s*\]?$/iu', $this->normalisasiBaris($sel[0]), $cocok)) {
+            if (count($sel) < 2 || ! preg_match('/^\[?\s*(TIPE|TEKS|OPSI|KIRI|KANAN|KUNCI|RUBRIK)(?:\s*([0-9a-z]{1,2}))?\s*:?\s*\]?$/iu', $this->normalisasiBaris(strip_tags($sel[0])), $cocok)) {
                 $baris = trim($biasa($baris));
-                if ($baris !== '') {
+                if (trim(strip_tags($baris)) !== '') {
                     $hasil[] = $baris;
                 }
 
@@ -481,11 +488,12 @@ class WordSoalService
 
             $tag = strtoupper($cocok[1]);
             $konten = $sel[1] ?? '';
-            $nilai = $sel[2] ?? '';
+            $nilai = trim(strip_tags($sel[2] ?? ''));
+            $kontenPolos = trim($this->teksPolos($konten));
 
             switch ($tag) {
                 case 'TIPE':
-                    $tipe = self::TIPE_HURUF[strtoupper($konten)] ?? strtolower($konten);
+                    $tipe = self::TIPE_HURUF[strtoupper($kontenPolos)] ?? strtolower($kontenPolos);
                     $hasil[] = 'TIPE: '.strtoupper($tipe);
                     break;
                 case 'TEKS':
@@ -519,7 +527,7 @@ class WordSoalService
                     $hasil[] = $label.'. '.$konten;
                     break;
                 default:
-                    $hasil[] = $tag.': '.$konten;
+                    $hasil[] = $tag.': '.$kontenPolos;
             }
         }
 
@@ -532,7 +540,7 @@ class WordSoalService
     private function blokKosong(string $isi): bool
     {
         foreach (explode("\n", str_replace("\r", '', $isi)) as $baris) {
-            $baris = $this->normalisasiBaris($baris);
+            $baris = trim(strip_tags($this->normalisasiBaris($baris)));
             if ($baris === '' || preg_match('/^(TIPE:.*|TEKS:|KIRI:|KANAN:|KUNCI:|RUBRIK:|\[OPSI(_BENAR)?\])$/iu', $baris)) {
                 continue;
             }
@@ -620,7 +628,7 @@ class WordSoalService
     {
         $huruf = (string) array_search($soal->tipe, self::TIPE_HURUF, true);
         $baris = [['[SOAL]'], ['TIPE', $huruf, '', strtoupper($soal->tipe)]];
-        foreach (preg_split('/\R/u', strip_tags((string) $soal->konten)) ?: [''] as $potong) {
+        foreach (preg_split('/\R/u', $this->teksPolos((string) $soal->konten)) ?: [''] as $potong) {
             $baris[] = ['TEKS', $potong];
         }
         $opsi = $soal->opsiSoal->sortBy('urutan')->values();
@@ -634,23 +642,23 @@ class WordSoalService
                     $benar = $soal->tipe === 'pg'
                         ? strtoupper((string) $kunci) === $label
                         : (is_array($kunci) && in_array($label, array_map('strtoupper', $kunci), true));
-                    $baris[] = ['OPSI', strip_tags((string) $item->konten), $benar ? '1' : '0'];
+                    $baris[] = ['OPSI', $this->teksPolos((string) $item->konten), $benar ? '1' : '0'];
                 }
                 break;
 
             case 'benar_salah':
                 foreach ($opsi as $item) {
                     $status = is_array($soal->kunci) ? strtoupper((string) ($soal->kunci[(string) $item->urutan] ?? '')) : '';
-                    $baris[] = ['OPSI', strip_tags((string) $item->konten), $status === 'B' ? '1' : ($status === 'S' ? '0' : '')];
+                    $baris[] = ['OPSI', $this->teksPolos((string) $item->konten), $status === 'B' ? '1' : ($status === 'S' ? '0' : '')];
                 }
                 break;
 
             case 'menjodohkan':
                 foreach ($opsi->where('sisi', 'kiri') as $kiri) {
-                    $baris[] = ['KIRI '.$kiri->urutan, strip_tags((string) $kiri->konten)];
+                    $baris[] = ['KIRI '.$kiri->urutan, $this->teksPolos((string) $kiri->konten)];
                 }
                 foreach ($opsi->where('sisi', 'kanan')->values() as $i => $kanan) {
-                    $baris[] = ['KANAN '.chr(97 + $i), strip_tags((string) $kanan->konten)];
+                    $baris[] = ['KANAN '.chr(97 + $i), $this->teksPolos((string) $kanan->konten)];
                 }
                 if (is_array($soal->kunci)) {
                     $pasangan = [];
@@ -697,12 +705,14 @@ class WordSoalService
         $readingKiri = false;
         $readingKanan = false;
         $currentOpsiIdx = null;
+        $lanjutan = null; // 'kunci' | 'rubrik': baris berikutnya masih bagian dari isian itu (essay)
 
         foreach ($lines as $line) {
             if (preg_match('/^TIPE:\s*([A-Z_]+)/iu', $line, $m)) {
                 $tipe = self::TIPE_HURUF[strtoupper(trim($m[1]))] ?? strtolower(trim($m[1]));
                 $readingTeks = false;
                 $currentOpsiIdx = null;
+                $lanjutan = null;
 
                 continue;
             }
@@ -711,16 +721,18 @@ class WordSoalService
                 $teks = trim($m[1]);
                 $readingTeks = true;
                 $currentOpsiIdx = null;
+                $lanjutan = null;
 
                 continue;
             }
 
             if (preg_match('/^KUNCI:\s*(.*)/iu', $line, $m)) {
-                $rawKunci = trim($m[1]);
+                $rawKunci = trim($this->teksPolos($m[1]));
                 $readingTeks = false;
                 $readingKiri = false;
                 $readingKanan = false;
                 $currentOpsiIdx = null;
+                $lanjutan = $tipe === 'essay' ? 'kunci' : null;
 
                 if ($tipe === 'pg') {
                     if (ctype_digit($rawKunci)) {
@@ -776,14 +788,16 @@ class WordSoalService
             }
 
             if (preg_match('/^RUBRIK:\s*(.*)/iu', $line, $m)) {
-                $rubrik = trim($m[1]);
+                $rubrik = trim($this->teksPolos($m[1]));
                 $readingTeks = false;
                 $currentOpsiIdx = null;
+                $lanjutan = 'rubrik';
 
                 continue;
             }
 
             if (strtoupper($line) === 'KIRI:') {
+                $lanjutan = null;
                 $readingTeks = false;
                 $readingKiri = true;
                 $readingKanan = false;
@@ -793,6 +807,7 @@ class WordSoalService
             }
 
             if (strtoupper($line) === 'KANAN:') {
+                $lanjutan = null;
                 $readingTeks = false;
                 $readingKiri = false;
                 $readingKanan = true;
@@ -803,6 +818,7 @@ class WordSoalService
 
             // Opsi baku baru: [OPSI] atau [OPSI_BENAR] (Bebas dari A, B, C)
             if (preg_match('/^\[(OPSI_BENAR|OPSI)\]\s*(.*)/iu', $line, $m)) {
+                $lanjutan = null;
                 $readingTeks = false;
                 $isBenar = (strtoupper($m[1]) === 'OPSI_BENAR');
                 $kontenOpsi = trim($m[2]);
@@ -868,8 +884,9 @@ class WordSoalService
                 continue;
             }
 
-            // Opsi legacy kompatibilitas: A. Teks (Huruf dihilangkan dari konten agar saat di-shuffle siswa tidak rancu)
-            if (! $readingKiri && ! $readingKanan && preg_match('/^([A-Z])[\.\)]\s*(.*)/iu', $line, $m)) {
+            // Opsi legacy kompatibilitas: A. Teks (Huruf dihilangkan dari konten agar saat di-shuffle siswa tidak rancu).
+            // Hanya untuk PG/PG kompleks: pada essay, butir "a." "b." adalah anak pertanyaan yang tetap menjadi bagian teks.
+            if (in_array($tipe, ['pg', 'pg_kompleks'], true) && ! $readingKiri && ! $readingKanan && preg_match('/^([A-Z])[\.\)]\s*(.*)/iu', $line, $m)) {
                 $huruf = strtoupper($m[1]);
                 $kontenOpsi = trim($m[2]);
                 $opsi[] = [
@@ -946,6 +963,10 @@ class WordSoalService
             // Baris kelanjutan teks / gambar
             if ($readingTeks) {
                 $teks .= "\n".$line;
+            } elseif ($lanjutan === 'kunci' && is_string($kunci)) {
+                $kunci .= "\n".$line;
+            } elseif ($lanjutan === 'rubrik') {
+                $rubrik .= "\n".$line;
             } elseif ($currentOpsiIdx !== null && isset($opsi[$currentOpsiIdx])) {
                 $opsi[$currentOpsiIdx]['konten'] .= "\n".$line;
             }
@@ -1130,11 +1151,119 @@ class WordSoalService
             return '';
         }, $xmlData);
 
+        // 2b. Format teks (pangkat, indeks, tebal, miring, garis bawah, sorotan, huruf kode) dipertahankan sebagai tag HTML.
+        $xmlData = (string) preg_replace_callback('/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/u', fn (array $cocok): string => $this->ubahFormatRun($cocok[0]), $xmlData);
+
         // 3. Konversi paragraf & baris baru. Batas sel tabel menjadi tab dan batas baris tabel menjadi baris baru,
         // sehingga isi sel yang berdampingan (kolom kisi-kisi, kolom Soal, catatan) tidak menempel satu sama lain.
         $xmlData = str_replace(['</w:p>', '<w:br/>', '<w:cr/>', '</w:tr>', '</w:tc>'], ["\n", "\n", "\n", self::BATAS_BARIS."\n", self::BATAS_SEL], $xmlData);
-        $text = strip_tags($xmlData, '<img>');
 
-        return html_entity_decode($text, ENT_QUOTES | ENT_XML1, 'UTF-8');
+        // Teks tetap berupa HTML yang aman (&, <, > sebagai entitas) karena disimpan sebagai konten soal.
+        return strip_tags($xmlData, '<img><strong><em><u><sup><sub><mark><code>');
+    }
+
+    /** Huruf berlebar tetap yang dianggap potongan kode program. */
+    private const FONT_KODE = ['courier new', 'courier', 'consolas', 'lucida console', 'monaco', 'menlo', 'monospace', 'cascadia code', 'cascadia mono', 'dejavu sans mono', 'source code pro', 'fira code', 'jetbrains mono'];
+
+    /**
+     * Bungkus teks di dalam satu run Word dengan tag HTML sesuai formatnya.
+     */
+    private function ubahFormatRun(string $run): string
+    {
+        if (! preg_match('/<w:rPr>([\s\S]*?)<\/w:rPr>/u', $run, $properti)) {
+            return $run;
+        }
+        $p = $properti[1];
+        $aktif = fn (string $nama): bool => preg_match('/<w:'.$nama.'(?=[\s\/>])(?![^>]*w:val="(?:0|false|off|none)")[^>]*>/u', $p) === 1;
+
+        $tag = [];
+        if ($aktif('b')) {
+            $tag[] = 'strong';
+        }
+        if ($aktif('i')) {
+            $tag[] = 'em';
+        }
+        if ($aktif('u')) {
+            $tag[] = 'u';
+        }
+        if (preg_match('/<w:vertAlign[^>]*w:val="superscript"/u', $p)) {
+            $tag[] = 'sup';
+        } elseif (preg_match('/<w:vertAlign[^>]*w:val="subscript"/u', $p)) {
+            $tag[] = 'sub';
+        }
+        $disorot = $aktif('highlight')
+            || (preg_match('/<w:shd[^>]*w:fill="([0-9A-Fa-f]{6})"/u', $p, $warna) === 1 && strtoupper($warna[1]) !== 'FFFFFF');
+        if ($disorot) {
+            $tag[] = 'mark';
+        }
+        $kode = preg_match('/<w:rFonts[^>]*w:ascii="([^"]+)"/u', $p, $huruf) === 1
+            && in_array(strtolower($huruf[1]), self::FONT_KODE, true);
+        if ($kode) {
+            $tag[] = 'code';
+            // Tab di dalam kode menjadi spasi agar indentasi tetap terbaca.
+            $run = str_replace('<w:tab/>', '<w:t xml:space="preserve">    </w:t>', $run);
+        }
+        if ($tag === []) {
+            return $run;
+        }
+
+        $buka = '<'.implode('><', $tag).'>';
+        $tutup = '</'.implode('></', array_reverse($tag)).'>';
+
+        return (string) preg_replace_callback(
+            '/(<w:t(?:\s[^>]*)?>)([\s\S]*?)(<\/w:t>)/u',
+            function (array $t) use ($buka, $tutup, $kode): string {
+                if ($kode) {
+                    return $t[1].$buka.$t[2].$tutup.$t[3];
+                }
+                if (trim($t[2]) === '') {
+                    return $t[0];
+                }
+                // Spasi di pinggir tetap di luar tag agar tidak menjadi bagian dari teks tebal/miring.
+                preg_match('/^(\s*)(.*?)(\s*)$/su', $t[2], $bagian);
+
+                return $t[1].$bagian[1].$buka.$bagian[2].$tutup.$bagian[3].$t[3];
+            },
+            $run
+        );
+    }
+
+    /**
+     * Teks polos dari HTML konten (untuk kunci dan rubrik, yang tidak menampilkan format).
+     */
+    private function teksPolos(string $html): string
+    {
+        return html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    }
+
+    /**
+     * Susun teks hasil impor menjadi HTML: baris yang seluruhnya berhuruf kode digabung menjadi blok kode
+     * (indentasi dipertahankan), baris lain dipisah dengan <br>.
+     */
+    private function susunKonten(string $mentah): string
+    {
+        $mentah = str_replace("\r", '', $mentah);
+        if (str_contains($mentah, '<p>') || str_contains($mentah, '<br')) {
+            return $mentah;
+        }
+
+        $blok = [];
+        foreach (explode("\n", $mentah) as $baris) {
+            $kode = preg_match('#^<code>(.*)</code>$#su', trim($baris), $isi) === 1 && ! str_contains($isi[1], '<code>');
+            $jenis = $kode ? 'kode' : 'teks';
+            $terakhir = array_key_last($blok);
+            if ($terakhir !== null && $blok[$terakhir][0] === $jenis) {
+                $blok[$terakhir][1][] = $kode ? $isi[1] : $baris;
+            } else {
+                $blok[] = [$jenis, [$kode ? $isi[1] : $baris]];
+            }
+        }
+
+        return implode('', array_map(
+            fn (array $b): string => $b[0] === 'kode'
+                ? '<pre><code>'.implode("\n", $b[1]).'</code></pre>'
+                : implode("<br />\n", $b[1]),
+            $blok
+        ));
     }
 }

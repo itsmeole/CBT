@@ -20,9 +20,14 @@ import type { PesertaStatus } from '@/stores/ujian'
 interface SesiOpsi {
   id: number
   label: string
+  jadwalId: number
+  jadwalLabel: string
+  sesiKe: number
 }
 interface PesanPeserta {
   user_id: number | null
+  ruang?: string | null
+  sesi_ke?: number | null
 }
 
 const auth = useAuthStore()
@@ -30,6 +35,14 @@ const store = useMonitoringStore()
 
 const sesiOpsi = ref<SesiOpsi[]>([])
 const sesiId = ref<number | null>(null)
+/** `ruang`: satu ruang (realtime). `jadwal`: semua ruang pada satu jadwal (diperbarui berkala), untuk saling membantu antar pengawas. */
+const cakupan = ref<'ruang' | 'jadwal'>('ruang')
+const jadwalId = ref<number | null>(null)
+const filterKelas = ref('')
+const filterRuang = ref('')
+const filterSesi = ref<number | ''>('')
+const ruangPeserta = ref<Record<number, string>>({})
+const sesiKePeserta = ref<Record<number, number | null>>({})
 const infoSesi = ref<{ jadwal: string; mapel: string; ruang: string } | null>(null)
 const userIdPeserta = ref<Record<number, number | null>>({})
 const ambang = ref<number | null>(null)
@@ -46,8 +59,28 @@ const aksiLoading = ref(false)
 
 const ringkasan = computed(() => ringkasanStatus(store.peserta))
 const tampil = computed(() =>
-  filterStatus.value === 'semua' ? store.peserta : store.peserta.filter((p) => p.status === filterStatus.value)
+  store.peserta.filter(
+    (p) =>
+      (filterStatus.value === 'semua' || p.status === filterStatus.value) &&
+      (!filterKelas.value || p.kelas === filterKelas.value) &&
+      (!filterRuang.value || ruangPeserta.value[p.id] === filterRuang.value) &&
+      (filterSesi.value === '' || sesiKePeserta.value[p.id] === filterSesi.value)
+  )
 )
+/** Nomor sesi (sesi 1, 2, ...) yang tersedia: pada cakupan jadwal hanya milik jadwal terpilih. */
+const sesiKeOpsi = computed(() => {
+  const sumber = cakupan.value === 'jadwal' ? sesiOpsi.value.filter((s) => s.jadwalId === jadwalId.value) : sesiOpsi.value
+  return [...new Set(sumber.map((s) => s.sesiKe))].sort((a, b) => a - b)
+})
+/** Pilihan "Sesi ruang" yang sudah dipersempit filter sesi, agar daftarnya tidak terlalu panjang. */
+const sesiOpsiTampil = computed(() => (filterSesi.value === '' ? sesiOpsi.value : sesiOpsi.value.filter((s) => s.sesiKe === filterSesi.value)))
+const jadwalOpsi = computed(() => {
+  const peta = new Map<number, string>()
+  for (const s of sesiOpsi.value) if (!peta.has(s.jadwalId)) peta.set(s.jadwalId, s.jadwalLabel)
+  return [...peta].map(([id, label]) => ({ id, label }))
+})
+const kelasOpsi = computed(() => [...new Set(store.peserta.map((p) => p.kelas).filter((k): k is string => !!k))].sort())
+const ruangOpsi = computed(() => [...new Set(Object.values(ruangPeserta.value).filter(Boolean))].sort())
 const dapatAturAmbang = computed(() => auth.role === 'operator' || auth.role === 'superadmin')
 
 async function muatDaftarSesi() {
@@ -55,13 +88,17 @@ async function muatDaftarSesi() {
     // Server hanya mengembalikan sesi yang boleh diawasi (guru: sesi yang ditugaskan).
     const res = await apiClient.get('/pengawasan/sesi')
     const opsi: SesiOpsi[] = (res.data.data ?? []).map(
-      (s: { id: number; jadwal: string; mapel: string; ruang: string; tanggal: string | null; sesi_ke: number }) => ({
+      (s: { id: number; jadwal_id: number; jadwal: string; mapel: string; ruang: string; tanggal: string | null; sesi_ke: number; ditugaskan?: boolean }) => ({
         id: s.id,
-        label: `${tanggalPendek(s.tanggal)} ${s.jadwal} - ${s.mapel ?? ''} (${s.ruang ?? 'Ruang'}, sesi ${s.sesi_ke})`.trim()
+        jadwalId: s.jadwal_id,
+        sesiKe: s.sesi_ke,
+        jadwalLabel: `${tanggalPendek(s.tanggal)} ${s.jadwal} - ${s.mapel ?? ''}`.trim(),
+        label: `${tanggalPendek(s.tanggal)} ${s.jadwal} - ${s.mapel ?? ''} (${s.ruang ?? 'Ruang'}, sesi ${s.sesi_ke})${s.ditugaskan ? ' - tugas Anda' : ''}`.trim()
       })
     )
     sesiOpsi.value = opsi
     if (!sesiId.value && opsi.length > 0) sesiId.value = opsi[0].id
+    if (!jadwalId.value && opsi.length > 0) jadwalId.value = opsi[0].jadwalId
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : 'Gagal memuat daftar sesi.'
   }
@@ -78,14 +115,17 @@ async function muatAmbang() {
 }
 
 async function muatMonitoring(tampilkanLoading = true) {
-  if (!sesiId.value) return
+  const semuaRuang = cakupan.value === 'jadwal'
+  if (semuaRuang ? !jadwalId.value : !sesiId.value) return
   if (tampilkanLoading) loading.value = true
   try {
-    const res = await apiClient.get(`/sesi-ruang/${sesiId.value}/monitoring`)
+    const res = await apiClient.get(semuaRuang ? `/pengawasan/jadwal/${jadwalId.value}/monitoring` : `/sesi-ruang/${sesiId.value}/monitoring`)
     const data = res.data.data
-    infoSesi.value = data.sesi
+    infoSesi.value = semuaRuang ? { jadwal: data.jadwal?.nama ?? '', mapel: data.jadwal?.mapel ?? '', ruang: 'Semua ruang' } : data.sesi
     const mentah: (PesertaMentah & PesanPeserta)[] = data.peserta ?? []
     userIdPeserta.value = Object.fromEntries(mentah.map((p) => [p.id, p.user_id]))
+    ruangPeserta.value = Object.fromEntries(mentah.map((p) => [p.id, p.ruang ?? '']))
+    sesiKePeserta.value = Object.fromEntries(mentah.map((p) => [p.id, p.sesi_ke ?? null]))
     store.setPeserta(petakanPeserta(mentah, ambang.value))
     errorMessage.value = ''
   } catch (err) {
@@ -241,9 +281,30 @@ const WARNA: Record<PesertaStatus, string> = {
 }
 
 watch(sesiId, async (id) => {
-  if (!id) return
+  if (!id || cakupan.value !== 'ruang') return
+  filterRuang.value = ''
   await muatMonitoring()
   berlangganan(id)
+})
+
+// Mempersempit daftar ruang lewat filter sesi: pilihan ruang yang tidak lagi tampil diganti ke yang pertama.
+watch(filterSesi, () => {
+  if (cakupan.value !== 'ruang') return
+  if (!sesiOpsiTampil.value.some((s) => s.id === sesiId.value)) sesiId.value = sesiOpsiTampil.value[0]?.id ?? null
+})
+
+watch([cakupan, jadwalId], async () => {
+  filterKelas.value = ''
+  filterRuang.value = ''
+  filterSesi.value = ''
+  if (cakupan.value === 'jadwal') {
+    berhenti()
+    store.setKoneksi('terputus')
+    await muatMonitoring()
+  } else if (sesiId.value) {
+    await muatMonitoring()
+    berlangganan(sesiId.value)
+  }
 })
 
 onMounted(async () => {
@@ -253,7 +314,7 @@ onMounted(async () => {
   pollTimer = setInterval(() => {
     detik++
     // Terhubung: rekonsiliasi tiap 60 dtk. Terputus/menyambung: polling tiap 5 dtk.
-    const interval = store.koneksi === 'terhubung' ? 60 : 5
+    const interval = cakupan.value === 'ruang' && store.koneksi === 'terhubung' ? 60 : 5
     if (detik % interval === 0) void muatMonitoring(false)
   }, 1000)
 })
@@ -298,10 +359,44 @@ onUnmounted(() => {
       <div v-if="feedback" class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800" role="status">{{ feedback }}</div>
 
       <div class="card flex flex-col gap-3 bg-white p-4 sm:flex-row sm:items-end">
-        <label class="flex-1 text-xs font-semibold text-slate-600">
+        <label class="text-xs font-semibold text-slate-600">
+          Cakupan
+          <select id="pilih-cakupan" v-model="cakupan" class="input mt-1">
+            <option value="ruang">Satu ruang</option>
+            <option value="jadwal">Semua ruang pada jadwal</option>
+          </select>
+        </label>
+        <label class="text-xs font-semibold text-slate-600">
+          Sesi
+          <select id="filter-sesi" v-model="filterSesi" class="input mt-1">
+            <option value="">Semua sesi</option>
+            <option v-for="n in sesiKeOpsi" :key="n" :value="n">Sesi {{ n }}</option>
+          </select>
+        </label>
+        <label v-if="cakupan === 'ruang'" class="flex-1 text-xs font-semibold text-slate-600">
           Sesi ruang
           <select v-model="sesiId" class="input mt-1">
-            <option v-for="s in sesiOpsi" :key="s.id" :value="s.id">{{ s.label }}</option>
+            <option v-for="s in sesiOpsiTampil" :key="s.id" :value="s.id">{{ s.label }}</option>
+          </select>
+        </label>
+        <label v-else class="flex-1 text-xs font-semibold text-slate-600">
+          Jadwal
+          <select id="pilih-jadwal" v-model="jadwalId" class="input mt-1">
+            <option v-for="j in jadwalOpsi" :key="j.id" :value="j.id">{{ j.label }}</option>
+          </select>
+        </label>
+        <label v-if="cakupan === 'jadwal'" class="text-xs font-semibold text-slate-600">
+          Ruang
+          <select id="filter-ruang" v-model="filterRuang" class="input mt-1">
+            <option value="">Semua ruang</option>
+            <option v-for="r in ruangOpsi" :key="r" :value="r">{{ r }}</option>
+          </select>
+        </label>
+        <label class="text-xs font-semibold text-slate-600">
+          Kelas
+          <select id="filter-kelas" v-model="filterKelas" class="input mt-1">
+            <option value="">Semua kelas</option>
+            <option v-for="k in kelasOpsi" :key="k" :value="k">{{ k }}</option>
           </select>
         </label>
         <label class="text-xs font-semibold text-slate-600">
@@ -336,7 +431,7 @@ onUnmounted(() => {
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
               <p class="truncate text-sm font-bold text-slate-900">{{ p.nama }}</p>
-              <p class="text-xs text-slate-500">{{ p.nis }} - {{ p.kelas }}</p>
+              <p class="text-xs text-slate-500">{{ p.nis }} - {{ p.kelas }}<span v-if="cakupan === 'jadwal' && ruangPeserta[p.id]"> - {{ ruangPeserta[p.id] }}</span></p>
             </div>
             <span class="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" :class="WARNA[p.status]">{{ LABEL_STATUS[p.status] }}</span>
           </div>

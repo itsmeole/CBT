@@ -33,6 +33,11 @@ class AuthController extends Controller
             return $this->error('UNAUTHENTICATED', 'Username atau password salah.', 401);
         }
 
+        // Hash dengan biaya lebih rendah (mis. hasil impor Excel) dinaikkan ke biaya standar saat login berhasil.
+        if (Hash::needsRehash($user->password)) {
+            $user->forceFill(['password' => $request->password])->save();
+        }
+
         // Kunci baris user supaya dua login bersamaan tidak sama-sama lolos.
         return DB::transaction(function () use ($user, $request) {
             User::whereKey($user->id)->lockForUpdate()->first();

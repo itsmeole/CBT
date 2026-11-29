@@ -59,7 +59,31 @@ describe('MonitoringPengawasView', () => {
   beforeEach(() => {
     get.mockReset().mockImplementation((url: string) => {
       if (url === '/pengawasan/sesi') {
-        return Promise.resolve({ data: { data: [{ id: 7, jadwal: 'UTS', mapel: 'IPA', ruang: 'Lab 1', tanggal: '2026-11-10', sesi_ke: 1 }] } })
+        return Promise.resolve({
+          data: {
+            data: [
+              { id: 7, jadwal_id: 3, jadwal: 'UTS', mapel: 'IPA', ruang: 'Lab 1', tanggal: '2026-11-10', sesi_ke: 1, ditugaskan: true },
+              { id: 8, jadwal_id: 3, jadwal: 'UTS', mapel: 'IPA', ruang: 'Lab 2', tanggal: '2026-11-10', sesi_ke: 2, ditugaskan: false }
+            ]
+          }
+        })
+      }
+      if (url === '/sesi-ruang/8/monitoring') {
+        return Promise.resolve({ data: { data: { sesi: { id: 8, jadwal: 'UTS', mapel: 'IPA', ruang: 'Lab 2' }, peserta: [{ ...peserta[0], id: 9, nama: 'Eka', sesi_ke: 2 }] } } })
+      }
+      if (url === '/pengawasan/jadwal/3/monitoring') {
+        return Promise.resolve({
+          data: {
+            data: {
+              jadwal: { id: 3, nama: 'UTS', mapel: 'IPA' },
+              ruang: [{ id: 1, nama: 'Lab 1' }, { id: 2, nama: 'Lab 2' }],
+              peserta: [
+                { id: 1, user_id: 101, nama: 'Budi', nis: '001', kelas: 'X-1', ruang: 'Lab 1', sesi_ke: 1, status: 'mengerjakan', terjawab: 3, jumlah_kunci: 0, sisa_detik: 1200 },
+                { id: 4, user_id: 104, nama: 'Dewi', nis: '004', kelas: 'X-2', ruang: 'Lab 2', sesi_ke: 2, status: 'terkunci', terjawab: 2, jumlah_kunci: 1, sisa_detik: 800 }
+              ]
+            }
+          }
+        })
       }
       if (url === '/lock-threshold') return Promise.resolve({ data: { data: { ambang_kunci: 3 } } })
       if (url === '/sesi-ruang/7/monitoring') {
@@ -134,6 +158,51 @@ describe('MonitoringPengawasView', () => {
 
     expect(post).toHaveBeenCalledWith('/peserta/2/unlock', { alasan: 'Panggilan masuk' })
     expect(wrapper.text()).toContain('Kunci Citra dibuka')
+    wrapper.unmount()
+  })
+
+  it('cakupan semua ruang menampilkan siswa dari ruang lain dan dapat disaring per kelas dan ruang', async () => {
+    const wrapper = pasang()
+    await flushPromises()
+    expect(wrapper.text()).toContain('tugas Anda')
+
+    // Filter sesi mempersempit daftar ruang pada cakupan satu ruang.
+    const opsiRuang = () => wrapper.findAll('select').find((s) => s.text().includes('UTS'))!.findAll('option')
+    expect(opsiRuang()).toHaveLength(2)
+    await wrapper.find('#filter-sesi').setValue('2')
+    await flushPromises()
+    expect(opsiRuang()).toHaveLength(1)
+    expect(get).toHaveBeenCalledWith('/sesi-ruang/8/monitoring')
+    await wrapper.find('#filter-sesi').setValue('')
+    await flushPromises()
+
+    await wrapper.find('#pilih-cakupan').setValue('jadwal')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/pengawasan/jadwal/3/monitoring')
+    expect(wrapper.findAll('li')).toHaveLength(2)
+    expect(wrapper.text()).toContain('Lab 2')
+
+    await wrapper.find('#filter-sesi').setValue('2')
+    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.find('li').text()).toContain('Dewi')
+    await wrapper.find('#filter-sesi').setValue('')
+
+    await wrapper.find('#filter-kelas').setValue('X-2')
+    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.find('li').text()).toContain('Dewi')
+
+    await wrapper.find('#filter-kelas').setValue('')
+    await wrapper.find('#filter-ruang').setValue('Lab 1')
+    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.find('li').text()).toContain('Budi')
+
+    // Aksi untuk ruang lain tetap tersedia (buka kunci siswa terkunci di Lab 2).
+    await wrapper.find('#filter-ruang').setValue('')
+    await wrapper.findAll('button').find((b) => b.text() === 'Buka Kunci')!.trigger('click')
+    await wrapper.find('textarea').setValue('Salah sentuh layar')
+    await wrapper.findAll('button').filter((b) => b.text().includes('Buka Kunci')).at(-1)!.trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/peserta/4/unlock', { alasan: 'Salah sentuh layar' })
     wrapper.unmount()
   })
 

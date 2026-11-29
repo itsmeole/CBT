@@ -32,7 +32,7 @@ class AnalisisButirController extends Controller
 
         $soalIds = $jadwal->soal_snapshot
             ?? $jadwal->paketSoal->items()->orderBy('urutan')->pluck('bank_soal_id')->all();
-        $soalList = BankSoal::query()->whereIn('id', $soalIds)->get()->keyBy('id');
+        $soalList = BankSoal::query()->whereIn('id', $soalIds)->withCount('opsiSoal')->get()->keyBy('id');
         $maxScores = array_map('floatval', app(PenilaianService::class)->bobotPerSoal($jadwal, $soalList));
         $pesertaQuery = PesertaUjian::query()
             ->with([
@@ -81,6 +81,7 @@ class AnalisisButirController extends Controller
                         $jawaban?->jawaban,
                         $soal->kunci,
                         (string) $maxScores[$soal->id],
+                        (int) $soal->opsi_soal_count,
                     );
                 $skorNormalized[$item->id] = $maxScores[$soal->id] > 0
                     ? min(1, max(0, $skor / $maxScores[$soal->id]))

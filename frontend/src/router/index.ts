@@ -103,6 +103,12 @@ export const router = createRouter({
       meta: { roles: ['superadmin', 'operator', 'guru'] }
     },
     {
+      path: '/staf/periksa-jawaban',
+      name: 'staf-periksa-jawaban',
+      component: () => import('@/views/staf/PeriksaJawabanView.vue'),
+      meta: { roles: ['superadmin', 'operator', 'guru'] }
+    },
+    {
       path: '/staf/cetak',
       name: 'staf-cetak',
       component: () => import('@/views/staf/CetakDokumenView.vue'),
@@ -120,6 +126,14 @@ export const router = createRouter({
       component: () => import('@/views/staf/AuditLogView.vue'),
       meta: { roles: ['superadmin'] }
     },
+    // Pratinjau tampilan siswa: sengaja tidak ada di menu mana pun, hanya dibuka lewat alamat. Dijaga juga di server.
+    {
+      path: '/pratinjau',
+      name: 'staf-pratinjau',
+      component: () => import('@/views/staf/PratinjauSoalView.vue'),
+      meta: { roles: ['superadmin', 'operator'] }
+    },
+    { path: '/pertinjau', redirect: { name: 'staf-pratinjau' } },
     {
       path: '/403',
       name: 'forbidden',

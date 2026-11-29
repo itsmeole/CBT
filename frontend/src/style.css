@@ -123,3 +123,72 @@
 @utility card {
   @apply rounded-xl bg-white p-4 ring-1 ring-slate-900/[0.07];
 }
+
+/*
+ * Isi soal dan opsi jawaban (hasil editor atau impor Word): tabel, gambar, sorotan, dan kode harus tampil utuh.
+ * Aturan global `td` memotong teks menjadi satu baris, jadi di sini dikembalikan menjadi normal.
+ */
+.konten-soal table {
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+  max-width: 100%;
+}
+.konten-soal th,
+.konten-soal td {
+  border: 1px solid #cbd5e1;
+  padding: 0.3rem 0.55rem;
+  vertical-align: top;
+  white-space: normal;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+}
+.konten-soal th {
+  background: #f1f5f9;
+  font-weight: 600;
+}
+.konten-soal img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.5rem;
+}
+.konten-soal ul {
+  list-style: disc;
+  padding-left: 1.25rem;
+}
+.konten-soal ol {
+  list-style: decimal;
+  padding-left: 1.25rem;
+}
+.konten-soal mark {
+  background: #fde68a;
+  color: inherit;
+  border-radius: 0.2rem;
+  padding: 0 0.15rem;
+}
+.konten-soal code {
+  background: #f1f5f9;
+  border-radius: 0.25rem;
+  padding: 0.05rem 0.3rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+}
+.konten-soal pre {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: 0.5rem;
+  margin: 0.5rem 0;
+  overflow-x: auto;
+  padding: 0.65rem 0.85rem;
+  direction: ltr;
+  text-align: left;
+  font-size: 0.9em;
+  line-height: 1.5;
+}
+.konten-soal pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  white-space: pre;
+  font-size: inherit;
+}

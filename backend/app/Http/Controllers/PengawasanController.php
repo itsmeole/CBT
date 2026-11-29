@@ -11,6 +11,7 @@ use App\Events\SesiUnlocked;
 use App\Http\Requests\BukaKunciPesertaRequest;
 use App\Http\Requests\KunciUjianRequest;
 use App\Http\Requests\UpdateAmbangKunciRequest;
+use App\Models\JadwalUjian;
 use App\Models\LockEvent;
 use App\Models\Pengaturan;
 use App\Models\PesertaUjian;
@@ -18,6 +19,7 @@ use App\Models\SesiRuang;
 use App\Models\User;
 use App\Services\AuditLogService;
 use App\Services\OtorisasiCbtService;
+use App\Services\PengerjaanUjianService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -101,8 +103,8 @@ class PengawasanController extends Controller
     public function unlock(BukaKunciPesertaRequest $request, int $pesertaId): JsonResponse
     {
         $peserta = PesertaUjian::findOrFail($pesertaId);
-        if (! $this->otorisasi->bolehAwasiSesi($request->user(), $peserta->sesi_ruang_id)) {
-            return $this->error('FORBIDDEN', 'Anda tidak ditugaskan mengawasi sesi ini.', 403);
+        if (! $this->otorisasi->bolehBantuSesi($request->user(), $peserta->sesi_ruang_id)) {
+            return $this->error('FORBIDDEN', 'Anda tidak ditugaskan mengawasi ujian pada hari ini.', 403);
         }
 
         $hasil = DB::transaction(function () use ($pesertaId, $request): array {
@@ -159,24 +161,28 @@ class PengawasanController extends Controller
     }
 
     /**
-     * Daftar sesi yang boleh diawasi pengguna: guru hanya sesi yang ditugaskan, operator/superadmin semua.
+     * Daftar sesi yang boleh dipantau pengguna: operator/superadmin semua; guru semua ruang pada hari ujian tempat
+     * ia ditugaskan (`ditugaskan` menandai ruang tugasnya sendiri).
      */
     public function daftarSesi(Request $request): JsonResponse
     {
         $user = $request->user();
-        $query = SesiRuang::query()->with(['jadwalUjian.mapel', 'ruang'])->latest('id');
+        $query = SesiRuang::query()->with(['jadwalUjian.mapel', 'ruang', 'pengawasSesi'])->latest('id');
 
         if ($user->role === 'guru') {
-            $query->whereHas('pengawasSesi', fn ($q) => $q->where('guru_id', $user->guru?->id ?? 0));
+            $query->whereHas('jadwalUjian', fn ($q) => $q->whereIn('tanggal', $this->otorisasi->tanggalTugasGuru($user)));
         }
 
+        $guruId = $user->guru?->id;
         $data = $query->limit(200)->get()->map(fn (SesiRuang $sesi): array => [
             'id' => $sesi->id,
+            'jadwal_id' => $sesi->jadwal_ujian_id,
             'jadwal' => $sesi->jadwalUjian?->nama,
             'mapel' => $sesi->jadwalUjian?->mapel?->nama,
             'ruang' => $sesi->ruang?->nama,
             'tanggal' => $sesi->jadwalUjian?->tanggal?->toDateString(),
             'sesi_ke' => $sesi->sesi_ke,
+            'ditugaskan' => $guruId !== null && $sesi->pengawasSesi->contains('guru_id', $guruId),
         ]);
 
         return response()->json(['data' => $data]);
@@ -184,37 +190,18 @@ class PengawasanController extends Controller
 
     public function monitoring(Request $request, int $sesiRuangId): JsonResponse
     {
-        if (! $this->otorisasi->bolehAwasiSesi($request->user(), $sesiRuangId)) {
-            return $this->error('FORBIDDEN', 'Anda tidak ditugaskan mengawasi sesi ini.', 403);
+        if (! $this->otorisasi->bolehBantuSesi($request->user(), $sesiRuangId)) {
+            return $this->error('FORBIDDEN', 'Anda tidak ditugaskan mengawasi ujian pada hari ini.', 403);
         }
 
         $sesi = SesiRuang::with(['jadwalUjian.mapel', 'ruang'])->findOrFail($sesiRuangId);
+        app(PengerjaanUjianService::class)->submitKedaluwarsa([$sesi->id]);
         $peserta = PesertaUjian::query()
-            ->with(['siswa.user', 'siswa.kelas', 'jawaban'])
+            ->with(['siswa.user', 'siswa.kelas', 'jawaban', 'sesiRuang.jadwalUjian'])
             ->where('sesi_ruang_id', $sesiRuangId)
             ->orderBy('id')
             ->get()
-            ->map(function (PesertaUjian $item): array {
-                $terjawab = $item->jawaban->filter(function ($jawaban): bool {
-                    $value = $jawaban->jawaban;
-
-                    return $value !== null && $value !== '' && $value !== [];
-                })->count();
-
-                return [
-                    'id' => $item->id,
-                    'user_id' => $item->siswa?->user_id,
-                    'nama' => $item->siswa?->user?->name,
-                    'nis' => $item->siswa?->nis,
-                    'kelas' => $item->siswa?->kelas?->nama,
-                    'status' => $item->status,
-                    'terjawab' => $terjawab,
-                    'jumlah_kunci' => $item->jumlah_kunci,
-                    'sisa_detik' => $item->waktu_selesai
-                        ? max(0, (int) Carbon::now()->diffInSeconds($item->waktu_selesai, false))
-                        : 0,
-                ];
-            });
+            ->map(fn (PesertaUjian $item): array => $this->barisMonitoring($item, $sesi->ruang?->nama, $sesi->sesi_ke));
 
         return response()->json([
             'data' => [
@@ -227,6 +214,88 @@ class PengawasanController extends Controller
                 'peserta' => $peserta,
             ],
         ]);
+    }
+
+    /**
+     * Pantauan seluruh ruang pada sebuah jadwal sekaligus, dengan filter ruang dan kelas.
+     */
+    public function monitoringJadwal(Request $request, int $jadwalId): JsonResponse
+    {
+        $validated = $request->validate([
+            'ruang_id' => ['nullable', 'integer'],
+            'kelas_id' => ['nullable', 'integer'],
+        ]);
+        $jadwal = JadwalUjian::with('mapel')->findOrFail($jadwalId);
+        $sesiList = SesiRuang::with('ruang')->where('jadwal_ujian_id', $jadwal->id)->orderBy('sesi_ke')->orderBy('id')->get();
+
+        $boleh = $sesiList->filter(fn (SesiRuang $sesi): bool => $this->otorisasi->bolehBantuSesi($request->user(), $sesi->id))->values();
+        if ($boleh->isEmpty()) {
+            return $this->error('FORBIDDEN', 'Anda tidak ditugaskan mengawasi ujian pada hari ini.', 403);
+        }
+
+        $namaRuang = $boleh->mapWithKeys(fn (SesiRuang $sesi): array => [$sesi->id => $sesi->ruang?->nama]);
+        $sesiKe = $boleh->mapWithKeys(fn (SesiRuang $sesi): array => [$sesi->id => $sesi->sesi_ke]);
+        app(PengerjaanUjianService::class)->submitKedaluwarsa($boleh->pluck('id')->all());
+        $peserta = PesertaUjian::query()
+            ->with(['siswa.user', 'siswa.kelas', 'jawaban', 'sesiRuang.jadwalUjian'])
+            ->whereIn('sesi_ruang_id', $boleh->pluck('id'))
+            ->when($validated['ruang_id'] ?? null, fn ($q, $ruangId) => $q->whereHas('sesiRuang', fn ($s) => $s->where('ruang_id', $ruangId)))
+            ->when($validated['kelas_id'] ?? null, fn ($q, $kelasId) => $q->whereHas('siswa', fn ($s) => $s->where('kelas_id', $kelasId)))
+            ->orderBy('id')
+            ->get()
+            ->map(fn (PesertaUjian $item): array => $this->barisMonitoring($item, $namaRuang[$item->sesi_ruang_id] ?? null, $sesiKe[$item->sesi_ruang_id] ?? null) + ['kelas_id' => $item->siswa?->kelas_id]);
+
+        return response()->json([
+            'data' => [
+                'jadwal' => ['id' => $jadwal->id, 'nama' => $jadwal->nama, 'mapel' => $jadwal->mapel?->nama],
+                'ruang' => $boleh->map(fn (SesiRuang $sesi): array => ['id' => $sesi->ruang_id, 'nama' => $sesi->ruang?->nama])->unique('id')->values(),
+                'peserta' => $peserta,
+            ],
+        ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function barisMonitoring(PesertaUjian $item, ?string $ruang, ?int $sesiKe = null): array
+    {
+        $terjawab = $item->jawaban->filter(function ($jawaban): bool {
+            $value = $jawaban->jawaban;
+
+            return $value !== null && $value !== '' && $value !== [];
+        })->count();
+
+        return [
+            'id' => $item->id,
+            'user_id' => $item->siswa?->user_id,
+            'nama' => $item->siswa?->user?->name,
+            'nis' => $item->siswa?->nis,
+            'kelas' => $item->siswa?->kelas?->nama,
+            'ruang' => $ruang,
+            'sesi_ke' => $sesiKe,
+            'status' => $this->statusEfektif($item),
+            'terjawab' => $terjawab,
+            'jumlah_kunci' => $item->jumlah_kunci,
+            'sisa_detik' => $item->waktu_selesai
+                ? max(0, (int) Carbon::now()->diffInSeconds($item->waktu_selesai, false))
+                : 0,
+        ];
+    }
+
+    /**
+     * Peserta yang tidak pernah memulai dan sesinya sudah berakhir ditampilkan sebagai selesai
+     * (rekap nilai memberinya label "Tidak mengerjakan").
+     */
+    private function statusEfektif(PesertaUjian $item): string
+    {
+        $sesi = $item->sesiRuang;
+        $jadwal = $sesi?->jadwalUjian;
+        if (in_array($item->status, ['belum_login', 'menunggu'], true) && $sesi && $jadwal
+            && app(PengerjaanUjianService::class)->sesiBerakhir($sesi, $jadwal)) {
+            return 'selesai';
+        }
+
+        return $item->status;
     }
 
     public function resetLogin(Request $request, int $userId): JsonResponse

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import TabelMemuat from '@/components/TabelMemuat.vue'
+import PemetaanRuangan from '@/components/PemetaanRuangan.vue'
 import { ref, onMounted, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { TAB_MASTER, tabValid } from '@/lib/navigasi'
@@ -10,7 +11,7 @@ import { ApiError, apiClient } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { downloadFileFromApi, unduhFileDenganPost } from '@/lib/download'
 
-type TabType = 'siswa' | 'guru' | 'kelas' | 'mapel' | 'ruang' | 'tahun_ajaran' | 'guru_mapel'
+type TabType = 'siswa' | 'guru' | 'kelas' | 'mapel' | 'ruang' | 'pemetaan_ruang' | 'tahun_ajaran' | 'guru_mapel'
 
 const UKURAN_HALAMAN = 25
 const halaman = ref(1)
@@ -359,6 +360,7 @@ function promptDeleteEntity(id: number, label?: string) {
     kelas: 'kelas',
     mapel: 'mata pelajaran',
     ruang: 'ruang ujian',
+    pemetaan_ruang: 'pemetaan ruangan',
     tahun_ajaran: 'tahun ajaran',
     guru_mapel: 'pengampu mapel'
   }[activeTab.value] || 'data'
@@ -457,11 +459,12 @@ async function previewExcel() {
     fd.append('file', importFile.value)
 
     const res = await apiClient.post(`/import/excel/${importJenis.value}/preview`, fd, {
-      headers: { 'Content-Type': 'multipart/form-data' }
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120_000
     })
     importPreviewData.value = res.data.data
     importErrors.value = res.data.data.errors || []
-    importRows.value = res.data.data.preview || []
+    importRows.value = res.data.data.rows || []
     importStep.value = 2
   } catch (err: any) {
     errorMessage.value = err.message || 'Gagal memproses pratinjau Excel.'
@@ -470,35 +473,33 @@ async function previewExcel() {
   }
 }
 
-const IMPORT_POLL_MS = 1500
-const IMPORT_MAX_POLL = 400
+// Impor dikirim per kelompok kecil: tiap kelompok selesai dalam hitungan detik (hash password butuh waktu),
+// dan kemajuannya terlihat. Tidak bergantung pada worker antrean di server.
+const IMPORT_UKURAN_KELOMPOK = 25
+const importKemajuan = ref({ selesai: 0, total: 0 })
 
 async function commitExcel() {
   if (importErrors.value.length > 0 || importRows.value.length === 0) return
   importLoading.value = true
   errorMessage.value = ''
+  const baris = importRows.value
+  importKemajuan.value = { selesai: 0, total: baris.length }
   try {
-    // Tahap 2: BE memproses di antrean (transaksi tunggal), FE memantau statusnya.
-    const res = await apiClient.post(`/import/excel/${importJenis.value}/commit`, { items: importRows.value })
-    const importId: string = res.data.data.import_id
-
-    for (let i = 0; i < IMPORT_MAX_POLL; i++) {
-      await new Promise((resolve) => setTimeout(resolve, IMPORT_POLL_MS))
-      const statusRes = await apiClient.get(`/import/excel/status/${importId}`)
-      const status = statusRes.data.data
-      if (status.status === 'selesai') {
-        feedbackMessage.value = status.message || `Impor data ${importJenis.value} berhasil disimpan.`
-        showImportModal.value = false
-        await fetchData()
-        return
-      }
-      if (status.status === 'gagal') {
-        throw new Error(status.message || 'Impor gagal diproses.')
-      }
+    for (let i = 0; i < baris.length; i += IMPORT_UKURAN_KELOMPOK) {
+      const kelompok = baris.slice(i, i + IMPORT_UKURAN_KELOMPOK)
+      await apiClient.post(`/import/excel/${importJenis.value}/commit`, { items: kelompok }, { timeout: 120_000 })
+      importKemajuan.value.selesai = i + kelompok.length
     }
-    throw new Error('Impor belum selesai diproses. Periksa daftar data beberapa saat lagi.')
+    feedbackMessage.value = `Berhasil mengimpor ${baris.length} data ${importJenis.value.replace('_', ' ')}.`
+    showImportModal.value = false
+    await fetchData()
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : 'Gagal menyimpan impor data.'
+    const sudah = importKemajuan.value.selesai
+    const pesan = err instanceof Error ? err.message : 'Gagal menyimpan impor data.'
+    errorMessage.value = sudah > 0
+      ? `${pesan} ${sudah} dari ${baris.length} baris sudah tersimpan; ulangi impor untuk melanjutkan (data yang sudah ada diperbarui, bukan digandakan).`
+      : pesan
+    if (sudah > 0) await fetchData()
   } finally {
     importLoading.value = false
   }
@@ -532,7 +533,8 @@ const currentListCount = computed(() => {
 
 <template>
   <StafLayout>
-    <div class="space-y-6">
+    <PemetaanRuangan v-if="activeTab === 'pemetaan_ruang'" />
+    <div v-else class="space-y-6">
       <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <h1 class="text-2xl font-bold text-slate-900 tracking-tight">Master Data</h1>
@@ -947,7 +949,7 @@ const currentListCount = computed(() => {
             </thead>
             <tbody class="divide-y divide-slate-100">
               <tr v-for="item in filteredRuang" :key="item.id" class="hover:bg-slate-50">
-                <td class="p-3 font-mono font-medium text-slate-900">{{ item.kode }}</td>
+                <td class="p-3 font-mono font-medium text-slate-900">{{ item.kode || '-' }}</td>
                 <td class="p-3 font-medium text-slate-900">{{ item.nama }}</td>
                 <td class="p-3">{{ item.kapasitas }} Peserta</td>
                 <td v-if="isOperatorOrSuperadmin" class="p-3 text-right">
@@ -1360,7 +1362,7 @@ const currentListCount = computed(() => {
               class="btn-primary !min-h-0 !py-2 text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <span v-if="importLoading" class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent"></span>
-              <span>{{ importLoading ? 'Memproses di antrean...' : 'Konfirmasi & Simpan ke Basis Data' }}</span>
+              <span>{{ importLoading ? `Menyimpan ${importKemajuan.selesai}/${importKemajuan.total}...` : 'Konfirmasi & Simpan ke Basis Data' }}</span>
             </button>
           </div>
         </div>

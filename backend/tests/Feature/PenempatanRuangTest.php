@@ -12,6 +12,7 @@ use App\Models\LaporanPdf;
 use App\Models\Mapel;
 use App\Models\PaketSoal;
 use App\Models\PaketSoalItem;
+use App\Models\PemetaanRuang;
 use App\Models\PengawasSesi;
 use App\Models\PesertaUjian;
 use App\Models\Ruang;
@@ -116,6 +117,68 @@ class PenempatanRuangTest extends TestCase
             ->assertJsonPath('data.sesi.0.ruang_id', $r1->id)
             ->assertJsonPath('data.sesi.1.ruang_id', $r2->id)
             ->assertJsonCount(3, 'data.sesi.0.peserta');
+    }
+
+    public function test_student_added_after_placement_joins_the_existing_session_of_the_mapped_room(): void
+    {
+        $siswa = $this->buatSiswa(2);
+        $r1 = Ruang::create(['nama' => 'R1', 'kapasitas' => 3]);
+        $this->actingAs($this->operator, 'sanctum')
+            ->postJson("/api/v1/jadwal/{$this->jadwal->id}/penempatan", $this->payload([['ruang_id' => $r1->id, 'siswa_ids' => $siswa]]))
+            ->assertCreated();
+
+        // Siswa baru di kelas yang sama: dipetakan ke R1 setelah penempatan jadwal dibuat.
+        [$baru] = $this->buatSiswa(1);
+        PemetaanRuang::create(['tahun_ajaran_id' => $this->tahun->id, 'siswa_id' => $baru, 'ruang_id' => $r1->id]);
+
+        $this->actingAs($this->operator, 'sanctum')
+            ->postJson("/api/v1/jadwal/{$this->jadwal->id}/penempatan/sinkron")
+            ->assertOk()
+            ->assertJsonPath('data.ditambahkan', 1)
+            ->assertJsonCount(0, 'data.dilewati');
+
+        $sesi = SesiRuang::where('jadwal_ujian_id', $this->jadwal->id)->firstOrFail();
+        $peserta = PesertaUjian::where('siswa_id', $baru)->firstOrFail();
+        $this->assertSame($sesi->id, $peserta->sesi_ruang_id);
+        $this->assertSame('belum_login', $peserta->status);
+        $this->assertSame(3, PesertaUjian::count());
+
+        // Dijalankan lagi: tidak menggandakan.
+        $this->actingAs($this->operator, 'sanctum')
+            ->postJson("/api/v1/jadwal/{$this->jadwal->id}/penempatan/sinkron")
+            ->assertOk()->assertJsonPath('data.ditambahkan', 0);
+        $this->assertSame(3, PesertaUjian::count());
+    }
+
+    public function test_sync_reports_students_that_are_unmapped_or_cannot_fit(): void
+    {
+        $siswa = $this->buatSiswa(2);
+        $r1 = Ruang::create(['nama' => 'R1', 'kapasitas' => 2]);
+        $this->actingAs($this->operator, 'sanctum')
+            ->postJson("/api/v1/jadwal/{$this->jadwal->id}/penempatan", $this->payload([['ruang_id' => $r1->id, 'siswa_ids' => $siswa]]))
+            ->assertCreated();
+
+        [$penuh, $tanpaRuang] = $this->buatSiswa(2);
+        PemetaanRuang::create(['tahun_ajaran_id' => $this->tahun->id, 'siswa_id' => $penuh, 'ruang_id' => $r1->id]);
+
+        $respons = $this->actingAs($this->operator, 'sanctum')
+            ->postJson("/api/v1/jadwal/{$this->jadwal->id}/penempatan/sinkron")
+            ->assertOk()->assertJsonPath('data.ditambahkan', 0)->assertJsonCount(2, 'data.dilewati');
+        $alasan = collect($respons->json('data.dilewati'))->pluck('alasan')->implode(' | ');
+        $this->assertStringContainsString('sudah penuh', $alasan);
+        $this->assertStringContainsString('Belum dipetakan', $alasan);
+        $this->assertSame(2, PesertaUjian::count());
+    }
+
+    public function test_sync_requires_an_existing_placement_and_the_operator_role(): void
+    {
+        $this->actingAs($this->operator, 'sanctum')
+            ->postJson("/api/v1/jadwal/{$this->jadwal->id}/penempatan/sinkron")
+            ->assertStatus(422)->assertJsonPath('error.code', 'NO_PLACEMENT');
+
+        $this->actingAs($this->guruUser, 'sanctum')
+            ->postJson("/api/v1/jadwal/{$this->jadwal->id}/penempatan/sinkron")
+            ->assertForbidden();
     }
 
     public function test_guru_cannot_place_students(): void
@@ -289,7 +352,7 @@ class PenempatanRuangTest extends TestCase
 
         $laporan = LaporanPdf::create(['diminta_oleh' => $this->operator->id, 'jenis' => 'daftar-hadir', 'sesi_ruang_id' => $sesiIpa->id, 'status' => 'pending']);
         $metode = new ReflectionMethod(GenerateLaporanPdf::class, 'daftarHadir');
-        $html = $metode->invoke(new GenerateLaporanPdf($laporan->id), $laporan);
+        $html = json_encode($metode->invoke(new GenerateLaporanPdf($laporan->id), $laporan), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
         $this->assertStringContainsString($this->guruUser->name, $html, 'Pengawas ruang tercantum.');
         $this->assertStringContainsString('08:00 - 09:30', $html);
@@ -315,11 +378,11 @@ class PenempatanRuangTest extends TestCase
 
         $laporan = LaporanPdf::where('jenis', 'daftar-hadir-semua')->firstOrFail();
         $metode = new ReflectionMethod(GenerateLaporanPdf::class, 'daftarHadirSemuaRuang');
-        $html = $metode->invoke(new GenerateLaporanPdf($laporan->id), $laporan);
+        $lembar = $metode->invoke(new GenerateLaporanPdf($laporan->id), $laporan);
+        $html = json_encode($lembar, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-        $this->assertSame(2, substr_count($html, 'Daftar Hadir Peserta Ujian'), 'Satu bagian per ruang.');
-        $this->assertStringContainsString('R1', $html);
-        $this->assertStringContainsString('R2', $html);
+        $this->assertCount(2, $lembar, 'Satu lembar kerja per ruang.');
+        $this->assertSame(['R1', 'R2'], array_column($lembar, 'nama'));
         $this->assertStringContainsString('Tanda tangan', $html);
     }
 
@@ -356,12 +419,12 @@ class PenempatanRuangTest extends TestCase
         $laporan = LaporanPdf::create(['jenis' => 'daftar-hadir-semua', 'jadwal_ujian_id' => $this->jadwal->id, 'diminta_oleh' => $this->operator->id, 'status' => 'pending']);
 
         $metode = new ReflectionMethod(GenerateLaporanPdf::class, 'daftarHadirSemuaRuang');
-        $html = $metode->invoke(new GenerateLaporanPdf($laporan->id), $laporan);
+        $lembar = $metode->invoke(new GenerateLaporanPdf($laporan->id), $laporan);
 
-        $this->assertSame(1, substr_count($html, 'Daftar Hadir Peserta Ujian'));
-        $this->assertStringContainsString('<th>Mapel</th>', $html);
-        $this->assertStringContainsString('Matematika', $html);
-        $this->assertSame(2, substr_count($html, '<td class="ttd"></td>'));
+        $this->assertCount(1, $lembar);
+        $this->assertContains('Mapel', array_column($lembar[0]['kolom'], 0));
+        $this->assertStringContainsString('Matematika', json_encode($lembar));
+        $this->assertCount(2, $lembar[0]['baris'], 'Setiap siswa satu baris untuk ditandatangani.');
     }
 
     public function test_combined_exam_creates_one_schedule_per_subject_in_a_single_request(): void

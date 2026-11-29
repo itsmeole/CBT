@@ -65,8 +65,9 @@ describe('Kontrol Sesi untuk guru pengawas', () => {
     expect(teks).toContain('Ani')
     expect(teks).toContain('Budi')
     expect(teks).toContain('Verifikasi kehadiran siswa di ruang yang Anda awasi.')
-    expect(teks).not.toContain('Mulai Ujian Sesi Ini')
-    expect(teks).not.toContain('Reset Semua Login')
+    expect(teks).not.toContain('Mulai Ruang Ini Saja')
+    expect(teks).not.toContain('Mulai Serentak')
+    expect(teks).not.toContain('Reset Login Serentak')
     expect(wrapper.findAll('button').some((b) => b.text() === 'Mulai')).toBe(false)
 
     await wrapper.find('input[aria-label="Centang semua kehadiran"]').setValue(true)

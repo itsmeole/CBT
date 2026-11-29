@@ -8,6 +8,7 @@ use App\Models\Media;
 use App\Models\OpsiSoal;
 use App\Services\HtmlSanitizerService;
 use App\Services\OtorisasiCbtService;
+use App\Services\PenilaianService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -97,7 +98,7 @@ class BankSoalController extends Controller
                 'tipe' => $validated['tipe'],
                 'konten' => HtmlSanitizerService::sanitize($validated['konten']),
                 'kunci' => $this->normalisasiKunci($validated['tipe'], $validated['kunci']),
-                'rubrik' => $validated['rubrik'] ?? null,
+                'rubrik' => isset($validated['rubrik']) ? HtmlSanitizerService::sanitize($validated['rubrik']) : null,
                 'versi' => 1,
             ]);
 
@@ -174,6 +175,9 @@ class BankSoalController extends Controller
             }
             if (array_key_exists('kunci', $validated)) {
                 $validated['kunci'] = $this->normalisasiKunci($soal->tipe, $validated['kunci']);
+            }
+            if (isset($validated['rubrik'])) {
+                $validated['rubrik'] = HtmlSanitizerService::sanitize($validated['rubrik']);
             }
             $soal->update($validated);
 
@@ -425,7 +429,7 @@ class BankSoalController extends Controller
             sort($expectedKeys);
             sort($actualKeys);
             if ($jumlah < 1 || $actualKeys !== $expectedKeys
-                || array_diff(array_map(fn ($value) => strtoupper((string) $value), array_values($kunciMap)), ['B', 'S']) !== []) {
+                || in_array(null, array_map(PenilaianService::normalisasiBenarSalah(...), array_values($kunciMap)), true)) {
                 $errors['kunci'] = ['Setiap pernyataan harus memiliki kunci B atau S.'];
             }
         } elseif ($tipe === 'menjodohkan') {
@@ -456,7 +460,7 @@ class BankSoalController extends Controller
                 || count(array_unique($normalizedAnswers)) !== count($normalizedAnswers))) {
                 $errors['kunci'] = ['Kunci menjodohkan harus mengarah ke pilihan yang tersedia.'];
             }
-        } elseif ($tipe === 'essay' && (trim((string) $kunci) === '' || trim((string) ($soal['rubrik'] ?? '')) === '')) {
+        } elseif ($tipe === 'essay' && (! $this->adaIsi((string) $kunci) || ! $this->adaIsi((string) ($soal['rubrik'] ?? '')))) {
             $errors['kunci'] = ['Soal essay wajib memiliki kunci jawaban dan rubrik.'];
         }
 
@@ -467,6 +471,12 @@ class BankSoalController extends Controller
         }
 
         return $errors;
+    }
+
+    /** Isi berformat dianggap kosong bila hanya berisi tag kosong; gambar atau tabel tetap dihitung sebagai isi. */
+    private function adaIsi(string $html): bool
+    {
+        return trim(strip_tags(str_replace('&nbsp;', ' ', $html))) !== '' || preg_match('/<(img|table)\b/i', $html) === 1;
     }
 
     private function normalisasiKunci(string $tipe, mixed $kunci): mixed
@@ -493,7 +503,7 @@ class BankSoalController extends Controller
             }, $items));
         }
         if ($tipe === 'benar_salah') {
-            return array_map(fn ($value) => strtoupper((string) $value), (array) $kunci);
+            return array_map(fn ($value) => PenilaianService::normalisasiBenarSalah($value) ?? strtoupper((string) $value), (array) $kunci);
         }
         if ($tipe === 'menjodohkan' && is_array($kunci)) {
             $normalized = [];
@@ -506,6 +516,10 @@ class BankSoalController extends Controller
             }
 
             return $normalized;
+        }
+        if ($tipe === 'essay' && is_string($kunci)) {
+            // Kunci essay boleh berformat (pangkat, indeks, rumus, tabel) dan disanitasi seperti isi soal.
+            return HtmlSanitizerService::sanitize($kunci);
         }
 
         return $kunci;

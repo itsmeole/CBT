@@ -12,9 +12,12 @@ use App\Http\Controllers\LaporanPdfController;
 use App\Http\Controllers\MasterDataController;
 use App\Http\Controllers\NilaiController;
 use App\Http\Controllers\OperatorKontrolController;
+use App\Http\Controllers\PemetaanRuangController;
 use App\Http\Controllers\PenempatanController;
 use App\Http\Controllers\PengaturanController;
 use App\Http\Controllers\PengawasanController;
+use App\Http\Controllers\PeriksaJawabanController;
+use App\Http\Controllers\PratinjauSoalController;
 use App\Http\Controllers\UjianController;
 use App\Http\Controllers\WordSoalController;
 use Illuminate\Support\Facades\Route;
@@ -36,6 +39,7 @@ Route::prefix('v1')->group(function () {
             Route::get('dashboard', [DashboardController::class, 'show']);
             Route::get('pengawasan/sesi', [PengawasanController::class, 'daftarSesi']);
             Route::get('sesi-ruang/{id}/monitoring', [PengawasanController::class, 'monitoring']);
+            Route::get('pengawasan/jadwal/{id}/monitoring', [PengawasanController::class, 'monitoringJadwal']);
             Route::post('peserta/{id}/unlock', [PengawasanController::class, 'unlock']);
             Route::post('laporan-pdf/{jenis}', [LaporanPdfController::class, 'store']);
             Route::get('laporan-pdf/{laporanId}', [LaporanPdfController::class, 'show'])->whereNumber('laporanId');
@@ -68,6 +72,8 @@ Route::prefix('v1')->group(function () {
         Route::middleware('role:guru,operator,superadmin')->group(function () {
             Route::get('nilai', [NilaiController::class, 'index']);
             Route::get('analisis-butir/{jadwalId}', [AnalisisButirController::class, 'show']);
+            Route::get('periksa-jawaban', [PeriksaJawabanController::class, 'index']);
+            Route::get('periksa-jawaban/{pesertaId}', [PeriksaJawabanController::class, 'show'])->whereNumber('pesertaId');
             // Data referensi bersifat baca-saja untuk dropdown/filter di UI staf.
             Route::get('bobot-tipe', [JadwalController::class, 'getBobotTipe']);
             Route::get('tahun-ajaran', [MasterDataController::class, 'getTahunAjaran']);
@@ -83,16 +89,22 @@ Route::prefix('v1')->group(function () {
         Route::middleware('role:operator,superadmin')->group(function () {
             Route::put('bobot-tipe', [JadwalController::class, 'updateBobotTipe']);
             Route::post('jadwal', [JadwalController::class, 'storeJadwal']);
+            Route::get('pratinjau/mapel', [PratinjauSoalController::class, 'mapel']);
+            Route::get('pratinjau/soal', [PratinjauSoalController::class, 'soal']);
             Route::post('jadwal/gabungan', [JadwalController::class, 'storeJadwalGabungan']);
             Route::post('sesi-ruang', [JadwalController::class, 'storeSesiRuang']);
             Route::get('jadwal/{id}/penempatan', [PenempatanController::class, 'show']);
             Route::post('jadwal/{id}/penempatan', [PenempatanController::class, 'store']);
+            Route::post('jadwal/{id}/penempatan/sinkron', [PenempatanController::class, 'sinkron'])->whereNumber('id');
             Route::delete('jadwal/{id}/penempatan', [PenempatanController::class, 'destroy']);
             Route::delete('jadwal/{id}', [PenempatanController::class, 'destroyJadwal'])->whereNumber('id');
             Route::post('sesi-ruang/{id}/pengawas', [JadwalController::class, 'plotPengawas']);
             Route::post('sesi-ruang/{id}/token/generate', [JadwalController::class, 'generateToken']);
 
             Route::post('sesi-ruang/{id}/mulai', [OperatorKontrolController::class, 'mulaiSesi']);
+            Route::get('jadwal/{id}/kesiapan-serentak', [OperatorKontrolController::class, 'kesiapanSerentak'])->whereNumber('id');
+            Route::post('jadwal/{id}/mulai-serentak', [OperatorKontrolController::class, 'mulaiSerentak'])->whereNumber('id');
+            Route::post('jadwal/{id}/reset-login-serentak', [OperatorKontrolController::class, 'resetLoginSerentak'])->whereNumber('id');
             Route::post('peserta/{id}/mulai', [OperatorKontrolController::class, 'mulaiPeserta']);
         });
 
@@ -140,12 +152,17 @@ Route::prefix('v1')->group(function () {
             Route::put('ruang/{id}', [MasterDataController::class, 'updateRuang']);
             Route::delete('ruang/{id}', [MasterDataController::class, 'destroyRuang']);
 
+            // Pemetaan tetap siswa ke ruang ujian (sekali per tahun ajaran)
+            Route::get('pemetaan-ruang', [PemetaanRuangController::class, 'index']);
+            Route::get('pemetaan-ruang/daftar-hadir', [PemetaanRuangController::class, 'daftarHadir']);
+            Route::post('pemetaan-ruang', [PemetaanRuangController::class, 'store']);
+            Route::delete('pemetaan-ruang', [PemetaanRuangController::class, 'destroy']);
+
             // Impor / Ekspor Excel Master Data
             Route::get('templates/excel/{jenis}', [ExcelController::class, 'template']);
             Route::post('export/excel/{jenis}', [ExcelController::class, 'export'])->middleware('throttle:10,1');
             Route::post('import/excel/{jenis}/preview', [ExcelController::class, 'preview']);
             Route::post('import/excel/{jenis}/commit', [ExcelController::class, 'commit']);
-            Route::get('import/excel/status/{importId}', [ExcelController::class, 'status']);
         });
 
         // ========================================================

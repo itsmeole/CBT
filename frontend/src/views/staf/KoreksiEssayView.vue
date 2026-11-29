@@ -5,6 +5,7 @@ import { apiClient } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import FilterJadwal from '@/components/FilterJadwal.vue'
 import { renderMathInHtml } from '@/lib/katex'
+import { teksKayaKeHtml } from '@/lib/teksKaya'
 import { normalisasiSkor, skorEssayValid, teksPanduan } from '@/lib/koreksi'
 
 interface ItemKoreksi {
@@ -156,20 +157,20 @@ watch([jadwalId, kelasId], () => {
             <span>Jawaban {{ indeks + 1 }} dari {{ dapatDinilai.length }}</span>
             <span>Skor maksimal: <strong>{{ aktif.skor_maksimal }}</strong></span>
           </div>
-          <div class="prose max-w-none text-sm text-slate-800" v-html="renderMathInHtml(aktif.konten_soal)"></div>
+          <div class="konten-soal prose max-w-none text-sm text-slate-800" dir="auto" v-html="renderMathInHtml(aktif.konten_soal)"></div>
           <div class="rounded-lg bg-emerald-50 p-3 text-sm">
             <p class="text-xs font-bold text-emerald-800">Kunci panduan</p>
-            <p class="whitespace-pre-wrap text-emerald-900">{{ teksPanduan(aktif.kunci) }}</p>
+            <div class="konten-soal text-emerald-900" dir="auto" v-html="renderMathInHtml(teksKayaKeHtml(teksPanduan(aktif.kunci)))"></div>
           </div>
           <div class="rounded-lg bg-sky-50 p-3 text-sm">
             <p class="text-xs font-bold text-sky-800">Rubrik</p>
-            <p class="whitespace-pre-wrap text-sky-900">{{ teksPanduan(aktif.rubrik) }}</p>
+            <div class="konten-soal text-sky-900" dir="auto" v-html="renderMathInHtml(teksKayaKeHtml(teksPanduan(aktif.rubrik)))"></div>
           </div>
         </section>
 
         <section class="card space-y-3 bg-white p-4" aria-label="Jawaban siswa">
           <p class="text-sm font-bold text-slate-900">{{ aktif.nama_siswa }} <span class="font-normal text-slate-500">({{ aktif.nis }} - {{ aktif.kelas }})</span></p>
-          <div class="min-h-24 whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-800">{{ teksPanduan(aktif.jawaban) }}</div>
+          <div class="min-h-24 whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-800" dir="auto">{{ teksPanduan(aktif.jawaban) }}</div>
 
           <template v-if="bisaMenilaiAktif">
             <label class="block text-xs font-semibold text-slate-600">

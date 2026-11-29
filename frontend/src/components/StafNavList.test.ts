@@ -29,7 +29,7 @@ describe('StafNavList', () => {
     expect(tombol.attributes('aria-expanded')).toBe('true')
 
     const anak = wrapper.findAll('a').filter((a) => a.attributes('href')?.startsWith('/staf/master'))
-    expect(anak.map((a) => a.text())).toEqual(['Siswa', 'Guru', 'Pengampu Mapel', 'Kelas', 'Mata Pelajaran', 'Ruang Ujian', 'Tahun Ajaran'])
+    expect(anak.map((a) => a.text())).toEqual(['Siswa', 'Guru', 'Pengampu Mapel', 'Kelas', 'Mata Pelajaran', 'Ruang Ujian', 'Pemetaan Ruangan', 'Tahun Ajaran'])
     const aktif = anak.filter((a) => a.attributes('aria-current') === 'page')
     expect(aktif.map((a) => a.text())).toEqual(['Guru'])
     expect(anak[1].attributes('href')).toBe('/staf/master?tab=guru')

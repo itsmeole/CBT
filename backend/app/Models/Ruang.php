@@ -13,6 +13,7 @@ class Ruang extends Model
     protected $table = 'ruang';
 
     protected $fillable = [
+        'kode',
         'nama',
         'kapasitas',
     ];
@@ -29,4 +30,3 @@ class Ruang extends Model
         return $this->hasMany(SesiRuang::class);
     }
 }
-

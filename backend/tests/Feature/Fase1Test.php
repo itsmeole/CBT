@@ -56,10 +56,10 @@ class Fase1Test extends TestCase
         $this->assertEquals(1.00, $service->hitungSkorSoal('pg', 'B', 'B', 1.00));
         $this->assertEquals(0.00, $service->hitungSkorSoal('pg', 'A', 'B', 1.00));
 
-        // 2. PG Kompleks: All-or-nothing!
+        // 2. PG Kompleks: nilai sebagian dengan pengurangan pilihan salah (rincian di PgKompleksSebagianTest)
         $this->assertEquals(1.00, $service->hitungSkorSoal('pg_kompleks', ['A', 'C'], ['A', 'C'], 1.00));
-        $this->assertEquals(0.00, $service->hitungSkorSoal('pg_kompleks', ['A'], ['A', 'C'], 1.00)); // partial = 0
-        $this->assertEquals(0.00, $service->hitungSkorSoal('pg_kompleks', ['A', 'B', 'C'], ['A', 'C'], 1.00));
+        $this->assertEquals(0.50, $service->hitungSkorSoal('pg_kompleks', ['A'], ['A', 'C'], 1.00, 3));
+        $this->assertEquals(0.00, $service->hitungSkorSoal('pg_kompleks', ['A', 'B', 'C'], ['A', 'C'], 1.00, 3));
 
         // 3. Benar / Salah: proporsional
         // 2 pernyataan, benar 1 -> 0.50

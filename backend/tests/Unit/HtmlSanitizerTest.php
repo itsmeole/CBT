@@ -34,6 +34,22 @@ class HtmlSanitizerTest extends TestCase
         $this->assertStringNotContainsString('iframe', $hasil);
     }
 
+    public function test_highlight_and_code_blocks_are_kept_but_attributes_are_dropped(): void
+    {
+        $hasil = HtmlSanitizerService::sanitize('<p>Kata <mark onclick="x()" style="color:red">penting</mark></p><pre class="a"><code>if (a &lt; b) {\n  run();\n}</code></pre>');
+
+        $this->assertStringContainsString('<mark>penting</mark>', $hasil);
+        $this->assertStringContainsString('<pre><code>if (a &lt; b) {', $hasil);
+        $this->assertStringNotContainsString('onclick', $hasil);
+        $this->assertStringNotContainsString('style', $hasil);
+        $this->assertStringNotContainsString('class', $hasil);
+    }
+
+    public function test_dollar_signs_are_not_altered_by_sanitization(): void
+    {
+        $this->assertStringContainsString('Harga $5 dan $10, \$7', HtmlSanitizerService::sanitize('<p>Harga $5 dan $10, \$7</p>'));
+    }
+
     public function test_latex_delimiters_survive_sanitization(): void
     {
         $this->assertStringContainsString('$\frac{1}{2}$', HtmlSanitizerService::sanitize('<p>Hitung $\frac{1}{2}$</p>'));

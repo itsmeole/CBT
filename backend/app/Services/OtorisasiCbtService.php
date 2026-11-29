@@ -9,6 +9,7 @@ use App\Models\PengawasSesi;
 use App\Models\PesertaUjian;
 use App\Models\SesiRuang;
 use App\Models\User;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
 
 class OtorisasiCbtService
@@ -60,6 +61,36 @@ class OtorisasiCbtService
                 ->exists();
     }
 
+    /**
+     * Tanggal ujian tempat guru ditugaskan mengawasi (subquery untuk `whereIn('tanggal', ...)`).
+     *
+     * @return Builder<JadwalUjian>
+     */
+    public function tanggalTugasGuru(User $user): Builder
+    {
+        return JadwalUjian::query()
+            ->select('tanggal')
+            ->whereHas('sesiRuang.pengawasSesi', fn ($query) => $query->where('guru_id', $user->guru?->id ?? 0));
+    }
+
+    /**
+     * Pengawas boleh membantu (memantau, membuka kunci, mereset login) di ruang mana pun pada hari ujian yang sama
+     * dengan tugasnya, agar sesama pengawas bisa saling menggantikan. Kehadiran dan laporan tetap per ruang tugas.
+     */
+    public function bolehBantuSesi(User $user, int $sesiRuangId): bool
+    {
+        if (in_array($user->role, ['operator', 'superadmin'], true)) {
+            return SesiRuang::whereKey($sesiRuangId)->exists();
+        }
+
+        return $user->role === 'guru'
+            && $user->guru
+            && SesiRuang::query()
+                ->whereKey($sesiRuangId)
+                ->whereHas('jadwalUjian', fn ($query) => $query->whereIn('tanggal', $this->tanggalTugasGuru($user)))
+                ->exists();
+    }
+
     public function bolehAksesMapelKelas(User $user, JadwalUjian $jadwal, ?int $kelasId = null): bool
     {
         if ($user->role === 'superadmin') {
@@ -88,12 +119,12 @@ class OtorisasiCbtService
             return false;
         }
 
-        // Pengawas boleh mereset login siswa di sesinya selama ujiannya belum selesai (termasuk yang belum masuk
-        // ruang tunggu, mis. akun tertahan setelah refresh atau berpindah perangkat).
+        // Pengawas boleh mereset login siswa di ruang mana pun pada hari ujian tugasnya selama ujiannya belum selesai
+        // (termasuk yang belum masuk ruang tunggu, mis. akun tertahan setelah refresh atau berpindah perangkat).
         return PesertaUjian::query()
             ->whereIn('status', ['belum_login', 'menunggu', 'mengerjakan', 'terkunci'])
             ->whereHas('siswa', fn ($query) => $query->where('user_id', $target->id))
-            ->whereHas('sesiRuang.pengawasSesi', fn ($query) => $query->where('guru_id', $actor->guru->id))
+            ->whereHas('sesiRuang.jadwalUjian', fn ($query) => $query->whereIn('tanggal', $this->tanggalTugasGuru($actor)))
             ->exists();
     }
 }

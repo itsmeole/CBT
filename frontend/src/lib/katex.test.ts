@@ -31,6 +31,32 @@ describe('renderMathInHtml', () => {
   it('mengembalikan teks kosong jika input kosong', () => {
     expect(renderMathInHtml('')).toBe('')
   })
+
+  it('tanda dolar untuk harga tetap tampil apa adanya, bukan rumus', () => {
+    for (const teks of ['Harga $5 dan $10 per buah', 'Kurs US$100 setara Rp1.600.000, bukan US$200', 'Biaya ($5) lalu ($6)', '$5']) {
+      const hasil = renderMathInHtml(teks)
+      expect(hasil).toBe(teks)
+      expect(hasil).not.toContain('katex')
+    }
+  })
+
+  it('\\$ menghasilkan tanda dolar biasa dan tidak membuka rumus', () => {
+    const hasil = renderMathInHtml('Bayar \\$5 lalu $x^2$ dan \\$7')
+    expect(hasil).toContain('Bayar $5 lalu ')
+    expect(hasil).toContain('katex')
+    expect(hasil).toContain(' dan $7')
+    expect(hasil).not.toContain('\\$')
+  })
+
+  it('rumus tetap dikenali berdampingan dengan harga di kalimat yang sama', () => {
+    const hasil = renderMathInHtml('Harga $5 naik menjadi $x + 2$ rupiah')
+    expect(hasil).toContain('Harga $5 naik menjadi ')
+    expect(hasil).toContain('katex')
+  })
+
+  it('rumus dengan spasi di dalam pembatas tidak dianggap rumus', () => {
+    expect(renderMathInHtml('a $ b $ c')).toBe('a $ b $ c')
+  })
 })
 
 

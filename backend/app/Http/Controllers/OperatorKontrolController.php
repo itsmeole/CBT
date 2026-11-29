@@ -2,18 +2,23 @@
 
 namespace App\Http\Controllers;
 
+use App\Events\ForceLogout;
 use App\Events\PesertaStatusChanged;
 use App\Events\UjianDimulai;
 use App\Models\BankSoal;
+use App\Models\DeviceSession;
+use App\Models\JadwalUjian;
 use App\Models\PesertaUjian;
 use App\Models\SesiRuang;
+use App\Models\User;
 use App\Services\AuditLogService;
 use App\Services\OtorisasiCbtService;
+use App\Services\PengerjaanUjianService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class OperatorKontrolController extends Controller
 {
@@ -117,44 +122,9 @@ class OperatorKontrolController extends Controller
             ]], 422);
         }
 
-        $startedCount = 0;
-        $startedPeserta = [];
-
-        DB::transaction(function () use ($sesi, $soalCollection, $now, $waktuSelesai, &$startedCount, &$startedPeserta, $request): void {
-            $pesertaList = PesertaUjian::query()
-                ->where('sesi_ruang_id', $sesi->id)
-                ->where('status', 'menunggu')
-                ->where('hadir', true)
-                ->lockForUpdate()
-                ->get();
-
-            foreach ($pesertaList as $peserta) {
-                $this->inisialisasiPengerjaanPeserta($peserta, $soalCollection, $now, $waktuSelesai);
-                $startedCount++;
-                $startedPeserta[] = [
-                    'id' => $peserta->id,
-                    'waktu_selesai' => $peserta->waktu_selesai?->toIso8601String(),
-                ];
-            }
-            if ($startedCount > 0) {
-                $this->auditLog->record(
-                    $request->user(),
-                    'ujian.mulai_sesi',
-                    'sesi_ruang',
-                    $sesi->id,
-                    ['peserta_dimulai' => $startedCount],
-                    $request,
-                );
-            }
-        });
-
-        foreach ($startedPeserta as $item) {
-            $pesertaId = $item['id'];
-            event(new PesertaStatusChanged($pesertaId, $sesi->id, 'mengerjakan'));
-            if ($item['waktu_selesai']) {
-                event(new UjianDimulai($pesertaId, $item['waktu_selesai']));
-            }
-        }
+        $startedPeserta = $this->mulaiPesertaSiapDiSesi($sesi, $soalCollection, $now, $waktuSelesai, $request, 'ujian.mulai_sesi');
+        $startedCount = count($startedPeserta);
+        $this->siarkanPesertaDimulai($sesi->id, $startedPeserta);
 
         return response()->json([
             'message' => "Ujian berhasil dimulai untuk {$startedCount} peserta.",
@@ -164,11 +134,189 @@ class OperatorKontrolController extends Controller
     }
 
     /**
+     * Kesiapan tiap ruang pada sebuah jadwal untuk dialog "Mulai Serentak" (Hanya Operator & Superadmin).
+     */
+    public function kesiapanSerentak(Request $request, int $jadwalId): JsonResponse
+    {
+        $this->ensureOperatorOrSuperadmin($request);
+        $jadwal = JadwalUjian::findOrFail($jadwalId);
+
+        $ruang = SesiRuang::query()
+            ->with('ruang')
+            ->where('jadwal_ujian_id', $jadwal->id)
+            ->withCount([
+                'pesertaUjian as total',
+                'pesertaUjian as siap' => fn ($q) => $q->where('status', 'menunggu')->where('hadir', true),
+                'pesertaUjian as perlu_verifikasi' => fn ($q) => $q->where('status', 'menunggu')->where('hadir', false),
+                'pesertaUjian as belum_masuk' => fn ($q) => $q->where('status', 'belum_login'),
+                'pesertaUjian as sedang_mengerjakan' => fn ($q) => $q->whereIn('status', ['mengerjakan', 'terkunci', 'selesai']),
+            ])
+            ->orderBy('sesi_ke')->orderBy('jam_mulai')->orderBy('id')
+            ->get()
+            ->map(fn (SesiRuang $sesi): array => [
+                'sesi_id' => $sesi->id,
+                'ruang' => $sesi->ruang?->nama,
+                'sesi_ke' => $sesi->sesi_ke,
+                'total' => (int) $sesi->total,
+                'siap' => (int) $sesi->siap,
+                'perlu_verifikasi' => (int) $sesi->perlu_verifikasi,
+                'belum_masuk' => (int) $sesi->belum_masuk,
+                'sedang_mengerjakan' => (int) $sesi->sedang_mengerjakan,
+            ])->values();
+
+        return response()->json(['data' => [
+            'jadwal' => $jadwal->nama,
+            'ruang' => $ruang,
+            'total_siap' => $ruang->sum('siap'),
+        ]]);
+    }
+
+    /**
+     * Reset sesi login semua siswa yang belum selesai pada sebuah jadwal (semua ruang sekaligus). Seperti reset per siswa,
+     * hanya memutus sesi perangkat; status kunci, jawaban, dan waktu ujian tidak berubah (Hanya Operator & Superadmin).
+     */
+    public function resetLoginSerentak(Request $request, int $jadwalId): JsonResponse
+    {
+        $this->ensureOperatorOrSuperadmin($request);
+        $jadwal = JadwalUjian::findOrFail($jadwalId);
+
+        $peserta = PesertaUjian::query()
+            ->with('siswa:id,user_id')
+            ->whereIn('sesi_ruang_id', SesiRuang::query()->where('jadwal_ujian_id', $jadwal->id)->select('id'))
+            ->whereIn('status', ['belum_login', 'menunggu', 'mengerjakan', 'terkunci'])
+            ->get(['id', 'siswa_id']);
+        $userIds = $peserta->map(fn (PesertaUjian $p) => $p->siswa?->user_id)->filter()->unique()->values();
+
+        if ($userIds->isEmpty()) {
+            return response()->json(['error' => [
+                'code' => 'NO_PARTICIPANT',
+                'message' => 'Tidak ada siswa yang perlu direset pada jadwal ini.',
+            ]], 422);
+        }
+
+        DB::transaction(function () use ($userIds, $jadwal, $request): void {
+            PersonalAccessToken::query()
+                ->where('tokenable_type', (new User)->getMorphClass())
+                ->whereIn('tokenable_id', $userIds)
+                ->delete();
+            DeviceSession::query()->whereIn('user_id', $userIds)->where('aktif', true)->update(['aktif' => false]);
+            $this->auditLog->record($request->user(), 'auth.reset_login_serentak', 'jadwal_ujian', $jadwal->id, [
+                'jumlah_siswa' => $userIds->count(),
+            ], $request);
+        });
+        foreach ($peserta as $item) {
+            event(new ForceLogout($item->id));
+        }
+
+        return response()->json([
+            'message' => "Login {$userIds->count()} siswa berhasil direset.",
+            'data' => ['jumlah' => $userIds->count()],
+        ]);
+    }
+
+    /**
+     * Mulai ujian serentak di semua ruang pada sebuah jadwal dengan satu waktu mulai yang sama. Hanya siswa yang
+     * hadir dan berada di ruang tunggu yang dimulai; ruang tanpa siswa siap dilewati (Hanya Operator & Superadmin).
+     */
+    public function mulaiSerentak(Request $request, int $jadwalId): JsonResponse
+    {
+        $this->ensureOperatorOrSuperadmin($request);
+
+        $jadwal = JadwalUjian::with('paketSoal.items')->findOrFail($jadwalId);
+        $soalIds = $jadwal->soal_snapshot ?? $jadwal->paketSoal->items->pluck('bank_soal_id')->all();
+        $soalCollection = BankSoal::with('opsiSoal')->whereIn('id', $soalIds)->get();
+        if ($soalCollection->isEmpty()) {
+            return response()->json(['error' => ['code' => 'EMPTY_EXAM', 'message' => 'Paket soal tidak memiliki butir soal.']], 422);
+        }
+
+        $now = Carbon::now();
+        $sesiList = SesiRuang::query()->with('ruang')
+            ->where('jadwal_ujian_id', $jadwal->id)
+            ->orderBy('sesi_ke')->orderBy('jam_mulai')->orderBy('id')
+            ->get();
+
+        $ringkasan = [];
+        $dimulai = [];
+        foreach ($sesiList as $sesi) {
+            $waktuSelesai = $this->waktuSelesaiSesi($sesi, $jadwal, $now);
+            if ($waktuSelesai->lessThanOrEqualTo($now)) {
+                $ringkasan[] = ['sesi_id' => $sesi->id, 'ruang' => $sesi->ruang?->nama, 'dimulai' => 0, 'catatan' => 'Batas waktu sesi telah lewat'];
+
+                continue;
+            }
+            $peserta = $this->mulaiPesertaSiapDiSesi($sesi, $soalCollection, $now, $waktuSelesai, $request, 'ujian.mulai_sesi');
+            $dimulai[$sesi->id] = $peserta;
+            $ringkasan[] = ['sesi_id' => $sesi->id, 'ruang' => $sesi->ruang?->nama, 'dimulai' => count($peserta), 'catatan' => null];
+        }
+
+        $total = array_sum(array_map('count', $dimulai));
+        if ($total === 0) {
+            return response()->json(['error' => [
+                'code' => 'NO_PARTICIPANT_READY',
+                'message' => 'Belum ada siswa yang siap dimulai di ruang mana pun (harus hadir dan berada di ruang tunggu).',
+            ]], 422);
+        }
+
+        $this->auditLog->record($request->user(), 'ujian.mulai_serentak', 'jadwal_ujian', $jadwal->id, [
+            'peserta_dimulai' => $total,
+            'ruang_dimulai' => count(array_filter($dimulai)),
+        ], $request);
+        foreach ($dimulai as $sesiId => $peserta) {
+            $this->siarkanPesertaDimulai($sesiId, $peserta);
+        }
+
+        return response()->json([
+            'message' => "Ujian dimulai serentak untuk {$total} peserta di ".count(array_filter($dimulai)).' ruang.',
+            'waktu_mulai' => $now->toIso8601String(),
+            'data' => $ringkasan,
+        ]);
+    }
+
+    /**
+     * Mulai semua peserta yang hadir dan berada di ruang tunggu pada satu sesi.
+     *
+     * @return array<int, array{id: int, waktu_selesai: ?string}>
+     */
+    private function mulaiPesertaSiapDiSesi(SesiRuang $sesi, $soalCollection, Carbon $now, Carbon $waktuSelesai, Request $request, string $aksiAudit): array
+    {
+        $dimulai = [];
+
+        DB::transaction(function () use ($sesi, $soalCollection, $now, $waktuSelesai, $request, $aksiAudit, &$dimulai): void {
+            $pesertaList = PesertaUjian::query()
+                ->where('sesi_ruang_id', $sesi->id)
+                ->where('status', 'menunggu')
+                ->where('hadir', true)
+                ->lockForUpdate()
+                ->get();
+
+            foreach ($pesertaList as $peserta) {
+                $this->inisialisasiPengerjaanPeserta($peserta, $soalCollection, $now, $waktuSelesai);
+                $dimulai[] = ['id' => $peserta->id, 'waktu_selesai' => $peserta->waktu_selesai?->toIso8601String()];
+            }
+            if ($dimulai !== [] && $aksiAudit === 'ujian.mulai_sesi') {
+                $this->auditLog->record($request->user(), $aksiAudit, 'sesi_ruang', $sesi->id, ['peserta_dimulai' => count($dimulai)], $request);
+            }
+        });
+
+        return $dimulai;
+    }
+
+    /**
+     * @param  array<int, array{id: int, waktu_selesai: ?string}>  $dimulai
+     */
+    private function siarkanPesertaDimulai(int $sesiId, array $dimulai): void
+    {
+        foreach ($dimulai as $item) {
+            event(new PesertaStatusChanged($item['id'], $sesiId, 'mengerjakan'));
+            if ($item['waktu_selesai']) {
+                event(new UjianDimulai($item['id'], $item['waktu_selesai']));
+            }
+        }
+    }
+
+    /**
      * Mulai ujian perorangan (untuk siswa terlambat) (Hanya Operator & Superadmin).
      */
-    /** Urutan tipe soal saat siswa mengerjakan ujian. */
-    private const URUTAN_TIPE = ['pg', 'pg_kompleks', 'benar_salah', 'menjodohkan', 'essay'];
-
     public function mulaiPeserta(Request $request, int $pesertaId): JsonResponse
     {
         $this->ensureOperatorOrSuperadmin($request);
@@ -225,59 +373,7 @@ class OperatorKontrolController extends Controller
      */
     private function inisialisasiPengerjaanPeserta(PesertaUjian $peserta, $soalCollection, Carbon $now, Carbon $waktuSelesai): void
     {
-        // Urutan soal: dikelompokkan per tipe (PG, PG kompleks, benar/salah, menjodohkan, essay),
-        // lalu diacak di dalam tiap tipe agar siswa tidak mengerjakan tipe yang bercampur.
-        $shuffledSoal = collect(self::URUTAN_TIPE)
-            ->flatMap(fn (string $tipe) => $soalCollection->where('tipe', $tipe)->shuffle())
-            ->values();
-        $urutanSoalIds = $shuffledSoal->pluck('id')->values()->toArray();
-
-        // Acak urutan opsi per soal
-        $urutanOpsiMap = [];
-        foreach ($shuffledSoal as $soal) {
-            if ($soal->opsiSoal && $soal->opsiSoal->isNotEmpty()) {
-                $mapping = [];
-                if ($soal->tipe === 'menjodohkan') {
-                    $kiri = $soal->opsiSoal->where('sisi', 'kiri');
-                    $kanan = $soal->opsiSoal->where('sisi', 'kanan')->shuffle();
-                    $kiriIds = $kiri->map(function ($opsi) use (&$mapping): string {
-                        $id = (string) Str::uuid();
-                        $mapping[$id] = ['id' => $opsi->id, 'answer' => (string) $opsi->urutan];
-
-                        return $id;
-                    })->values()->all();
-                    $kananIds = $kanan->map(function ($opsi) use (&$mapping): string {
-                        $id = (string) Str::uuid();
-                        $mapping[$id] = ['id' => $opsi->id, 'answer' => chr(96 + (int) $opsi->urutan)];
-
-                        return $id;
-                    })->values()->all();
-                    $urutanOpsiMap[$soal->id] = ['kiri' => $kiriIds, 'kanan' => $kananIds, 'options' => $mapping];
-                } else {
-                    $order = $soal->opsiSoal->shuffle()->map(function ($opsi) use (&$mapping, $soal): string {
-                        $id = (string) Str::uuid();
-                        $mapping[$id] = [
-                            'id' => $opsi->id,
-                            'answer' => $soal->tipe === 'benar_salah'
-                                ? (string) $opsi->urutan
-                                : chr(64 + (int) $opsi->urutan),
-                        ];
-
-                        return $id;
-                    })->values()->all();
-                    $urutanOpsiMap[$soal->id] = ['order' => $order, 'options' => $mapping];
-                }
-            }
-        }
-
-        $peserta->update([
-            'status' => 'mengerjakan',
-            'hadir' => true,
-            'waktu_mulai' => $now,
-            'waktu_selesai' => $waktuSelesai,
-            'urutan_soal' => $urutanSoalIds,
-            'urutan_opsi' => $urutanOpsiMap,
-        ]);
+        app(PengerjaanUjianService::class)->mulai($peserta, $soalCollection, $now, $waktuSelesai);
     }
 
     /** Melihat peserta dan memverifikasi kehadiran: operator/superadmin, atau guru yang mengawasi sesi tersebut. */
@@ -309,11 +405,6 @@ class OperatorKontrolController extends Controller
 
     private function waktuSelesaiSesi(SesiRuang $sesi, $jadwal, Carbon $waktuMulai): Carbon
     {
-        $batasSesi = Carbon::parse(
-            $jadwal->tanggal->format('Y-m-d').' '.$sesi->jam_akhir,
-            'Asia/Jakarta'
-        )->setTimezone($waktuMulai->timezone);
-
-        return $waktuMulai->copy()->addMinutes($jadwal->durasi_menit)->min($batasSesi);
+        return app(PengerjaanUjianService::class)->waktuSelesaiSesi($sesi, $jadwal, $waktuMulai);
     }
 }

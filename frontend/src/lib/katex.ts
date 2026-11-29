@@ -45,15 +45,27 @@ export function renderMathInHtml(content: string): string {
     result = result.replace(/<audio([^>]+)src=["']\/(storage\/[^"']+)["']/gi, `<audio$1src="${apiBase}/$2"`)
   }
 
+  // `\$` adalah tanda dolar biasa (bukan pembuka rumus). Disimpan sementara agar tidak ikut dipasangkan.
+  result = result.replace(/\\\$/g, DOLAR_BIASA)
+
   // 1. Display math: $$...$$
   result = result.replace(/\$\$([\s\S]+?)\$\$/g, (_, math) => {
-    return renderLatex(decodeEntitasMath(math).trim(), true)
+    return renderLatex(pulihkanDolar(decodeEntitasMath(math), true).trim(), true)
   })
-  // 2. Inline math: $...$
-  result = result.replace(/(^|[^\\])\$([^\$]+?)\$/g, (_, prefix, math) => {
-    return `${prefix}${renderLatex(decodeEntitasMath(math).trim(), false)}`
+  // 2. Inline math: $...$ — pembuka harus langsung diikuti isi, penutup langsung setelah isi dan tidak
+  // diikuti angka. Teks seperti "harga $5 dan $10" atau "US$100" dengan demikian tidak dianggap rumus.
+  result = result.replace(/\$([^\s$](?:[^$]*?[^\s$])?)\$(?!\d)/g, (_, math) => {
+    return renderLatex(pulihkanDolar(decodeEntitasMath(math), true).trim(), false)
   })
-  return result
+
+  return pulihkanDolar(result, false)
+}
+
+const DOLAR_BIASA = ''
+
+/** Kembalikan `\$`: di dalam rumus tetap `\$` (dolar literal LaTeX), di teks biasa menjadi `$`. */
+function pulihkanDolar(teks: string, dalamRumus: boolean): string {
+  return teks.split(DOLAR_BIASA).join(dalamRumus ? '\\$' : '$')
 }
 
 

@@ -7,7 +7,7 @@ vi.mock('@/api/client', async (importOriginal) => {
   return { ...actual, apiClient: { get, post } }
 })
 
-import { ajukanLaporan, basisLaporan, jenisUntukRole, susunBodyLaporan, tungguLaporan } from './laporan'
+import { ajukanLaporan, basisLaporan, jenisUntukRole, susunBodyLaporan, susunParamDaftarHadirRuang, tungguLaporan } from './laporan'
 
 describe('laporan', () => {
   beforeEach(() => {
@@ -25,9 +25,10 @@ describe('laporan', () => {
 
   it('kartu peserta tidak ditawarkan untuk guru', () => {
     expect(jenisUntukRole('guru')).toEqual(['daftar-hadir', 'rekap-nilai'])
-    expect(jenisUntukRole('operator')).toEqual(['daftar-hadir', 'daftar-hadir-semua', 'rekap-nilai'])
+    expect(jenisUntukRole('operator')).toEqual(['daftar-hadir', 'daftar-hadir-semua', 'rekap-nilai', 'daftar-hadir-ruang'])
     expect(jenisUntukRole('operator')).toContain('daftar-hadir-semua')
     expect(jenisUntukRole('guru')).not.toContain('daftar-hadir-semua')
+    expect(jenisUntukRole('guru')).not.toContain('daftar-hadir-ruang')
     expect(jenisUntukRole('siswa')).toEqual([])
   })
 
@@ -37,13 +38,24 @@ describe('laporan', () => {
     expect(post).toHaveBeenCalledWith('/laporan-pdf/daftar-hadir', { sesi_ruang_id: 3 })
   })
 
-  it('menunggu sampai PDF siap (202 lalu 200)', async () => {
+  it('daftar hadir dari pemetaan tidak butuh jadwal/sesi dan hanya mengirim parameter yang terisi', () => {
+    expect(basisLaporan('daftar-hadir-ruang')).toBe('pemetaan')
+    expect(susunParamDaftarHadirRuang({ tahun_ajaran_id: 2, judul: '  ', tanggal: '' })).toEqual({ tahun_ajaran_id: 2 })
+    expect(susunParamDaftarHadirRuang({ tahun_ajaran_id: 2, ruang_id: 5, judul: ' PAS ', tanggal: '2026-12-01' })).toEqual({
+      tahun_ajaran_id: 2,
+      ruang_id: 5,
+      judul: 'PAS',
+      tanggal: '2026-12-01'
+    })
+  })
+
+  it('menunggu sampai Excel siap (202 lalu 200)', async () => {
     get
       .mockResolvedValueOnce({ status: 202, data: new Blob(['{}']) })
       .mockResolvedValueOnce({ status: 202, data: new Blob(['{}']) })
-      .mockResolvedValueOnce({ status: 200, data: new Blob(['%PDF']) })
+      .mockResolvedValueOnce({ status: 200, data: new Blob(['PK']) })
     const blob = await tungguLaporan(5, { intervalMs: 1 })
-    expect(blob.type).toBe('application/pdf')
+    expect(blob.type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     expect(get).toHaveBeenCalledTimes(3)
   })
 

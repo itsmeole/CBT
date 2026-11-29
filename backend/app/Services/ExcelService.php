@@ -227,7 +227,8 @@ class ExcelService
             'total_rows' => $totalRows,
             'valid_count' => count($previewData),
             'error_count' => count(array_unique($rowNumbersWithErrors)),
-            'preview' => array_slice($previewData, 0, 10), // cuplikan 10 baris
+            'preview' => array_slice($previewData, 0, 10), // cuplikan 10 baris untuk ditampilkan
+            'rows' => $previewData, // seluruh baris valid, dikirim kembali oleh frontend saat konfirmasi
             'errors' => $errors,
         ];
     }
@@ -591,7 +592,9 @@ class ExcelService
     {
         $atribut = ['name' => $row['nama'], 'role' => $role];
         if (($row['password'] ?? '') !== '') {
-            $atribut['password'] = Hash::make($row['password']);
+            // Impor ratusan akun: biaya hash 10 (bukan 12) agar tidak berlangsung berkali-kali lebih lama. Laravel menaikkan
+            // hash ke biaya standar otomatis saat pengguna berhasil login pertama kali.
+            $atribut['password'] = Hash::make($row['password'], ['rounds' => min(10, (int) config('hashing.bcrypt.rounds', 12))]);
         }
 
         $user = User::where('username', $row['username'])->first();

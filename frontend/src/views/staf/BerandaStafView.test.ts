@@ -143,6 +143,23 @@ describe('Dashboard operator', () => {
     expect(teks).toContain('Belum ada ujian terjadwal dalam 14 hari ke depan.')
     wrapper.unmount()
   })
+
+  it('operator hanya melihat 5 sesi terbaru pada jadwal hari ini', async () => {
+    const sesi = Array.from({ length: 8 }, (_, i) => ({
+      id: i + 1, jadwal: 'PAS', mapel: `Mapel${i + 1}`, ruang: `Ruang ${i + 1}`, sesi_ke: 1,
+      jam_mulai: `${String(7 + i).padStart(2, '0')}:00`, jam_akhir: `${String(8 + i).padStart(2, '0')}:00`,
+      token: null, pengawas: ['Bu Ani'], peserta: peserta(), status: 'berjalan' as const
+    }))
+    get.mockResolvedValue(respons('operator', { operator: operator({ hari_ini: sesi }) }))
+    const wrapper = await pasang('operator')
+    const teks = wrapper.text()
+
+    expect(teks).toContain('Mapel8')
+    expect(teks).toContain('Mapel4')
+    expect(teks).not.toContain('Mapel3')
+    expect(teks).toContain('Menampilkan 5 sesi terbaru, 3 sesi lainnya')
+    wrapper.unmount()
+  })
 })
 
 describe('Dashboard guru', () => {
