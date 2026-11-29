@@ -19,10 +19,15 @@ import type { PesertaStatus } from '@/stores/ujian'
 
 interface SesiOpsi {
   id: number
-  label: string
+  ruang: string
   jadwalId: number
   jadwalLabel: string
   sesiKe: number
+  ditugaskan: boolean
+}
+interface OpsiSesi {
+  nilai: string
+  label: string
 }
 interface PesanPeserta {
   user_id: number | null
@@ -37,10 +42,11 @@ const sesiOpsi = ref<SesiOpsi[]>([])
 const sesiId = ref<number | null>(null)
 /** `ruang`: satu ruang (realtime). `jadwal`: semua ruang pada satu jadwal (diperbarui berkala), untuk saling membantu antar pengawas. */
 const cakupan = ref<'ruang' | 'jadwal'>('ruang')
-const jadwalId = ref<number | null>(null)
+/** Pilihan "Sesi" berbentuk `jadwalId:sesiKe`, atau `jadwalId:*` untuk semua sesi pada jadwal (hanya cakupan semua ruang). */
+const pilihSesi = ref('')
 const filterKelas = ref('')
 const filterRuang = ref('')
-const filterSesi = ref<number | ''>('')
+const filterTerbuka = ref(false)
 const ruangPeserta = ref<Record<number, string>>({})
 const sesiKePeserta = ref<Record<number, number | null>>({})
 const infoSesi = ref<{ jadwal: string; mapel: string; ruang: string } | null>(null)
@@ -64,21 +70,51 @@ const tampil = computed(() =>
       (filterStatus.value === 'semua' || p.status === filterStatus.value) &&
       (!filterKelas.value || p.kelas === filterKelas.value) &&
       (!filterRuang.value || ruangPeserta.value[p.id] === filterRuang.value) &&
-      (filterSesi.value === '' || sesiKePeserta.value[p.id] === filterSesi.value)
+      (cakupan.value !== 'jadwal' || filterSesi.value === '' || sesiKePeserta.value[p.id] === filterSesi.value)
   )
 )
-/** Nomor sesi (sesi 1, 2, ...) yang tersedia: pada cakupan jadwal hanya milik jadwal terpilih. */
-const sesiKeOpsi = computed(() => {
-  const sumber = cakupan.value === 'jadwal' ? sesiOpsi.value.filter((s) => s.jadwalId === jadwalId.value) : sesiOpsi.value
-  return [...new Set(sumber.map((s) => s.sesiKe))].sort((a, b) => a - b)
+const pilihanSesi = computed(() => {
+  const [j, n] = pilihSesi.value.split(':')
+  return { jadwalId: j ? Number(j) : null, sesiKe: n && n !== '*' ? Number(n) : null }
 })
-/** Pilihan "Sesi ruang" yang sudah dipersempit filter sesi, agar daftarnya tidak terlalu panjang. */
-const sesiOpsiTampil = computed(() => (filterSesi.value === '' ? sesiOpsi.value : sesiOpsi.value.filter((s) => s.sesiKe === filterSesi.value)))
-const jadwalOpsi = computed(() => {
-  const peta = new Map<number, string>()
-  for (const s of sesiOpsi.value) if (!peta.has(s.jadwalId)) peta.set(s.jadwalId, s.jadwalLabel)
-  return [...peta].map(([id, label]) => ({ id, label }))
+const jadwalId = computed(() => pilihanSesi.value.jadwalId)
+const filterSesi = computed<number | ''>(() => pilihanSesi.value.sesiKe ?? '')
+/** Gabungan jadwal dan nomor sesi (mis. "26 Nov 2026 UTS - Sesi 1"); ruang-ruangnya dipilih terpisah. */
+const grupSesi = computed(() => {
+  const peta = new Map<string, OpsiSesi & { jadwalId: number; ditugaskan: boolean }>()
+  for (const s of sesiOpsi.value) {
+    const nilai = `${s.jadwalId}:${s.sesiKe}`
+    const ada = peta.get(nilai)
+    if (ada) ada.ditugaskan ||= s.ditugaskan
+    else peta.set(nilai, { nilai, label: '', jadwalId: s.jadwalId, ditugaskan: s.ditugaskan })
+  }
+  const labelJadwal = new Map(sesiOpsi.value.map((s) => [s.jadwalId, s.jadwalLabel]))
+  return [...peta.values()].map((g) => ({
+    ...g,
+    label: `${labelJadwal.get(g.jadwalId) ?? ''} - Sesi ${g.nilai.split(':')[1]}${g.ditugaskan ? ' - tugas Anda' : ''}`
+  }))
 })
+const opsiSesi = computed<OpsiSesi[]>(() => {
+  if (cakupan.value === 'ruang') return grupSesi.value
+  const hasil: OpsiSesi[] = []
+  const jadwalIds = [...new Set(grupSesi.value.map((g) => g.jadwalId))]
+  for (const id of jadwalIds) {
+    const grup = grupSesi.value.filter((g) => g.jadwalId === id)
+    if (grup.length > 1) {
+      const nama = sesiOpsi.value.find((s) => s.jadwalId === id)?.jadwalLabel ?? ''
+      hasil.push({ nilai: `${id}:*`, label: `${nama} - Semua sesi${grup.some((g) => g.ditugaskan) ? ' - tugas Anda' : ''}` })
+    }
+    hasil.push(...grup)
+  }
+  return hasil
+})
+/** Ruang pada sesi terpilih (cakupan satu ruang). */
+const ruangSesiOpsi = computed(() =>
+  sesiOpsi.value.filter((s) => s.jadwalId === jadwalId.value && s.sesiKe === filterSesi.value)
+)
+const jumlahFilterAktif = computed(
+  () => (cakupan.value === 'jadwal' ? 1 : 0) + (filterRuang.value ? 1 : 0) + (filterKelas.value ? 1 : 0) + (filterStatus.value !== 'semua' ? 1 : 0)
+)
 const kelasOpsi = computed(() => [...new Set(store.peserta.map((p) => p.kelas).filter((k): k is string => !!k))].sort())
 const ruangOpsi = computed(() => [...new Set(Object.values(ruangPeserta.value).filter(Boolean))].sort())
 const dapatAturAmbang = computed(() => auth.role === 'operator' || auth.role === 'superadmin')
@@ -92,13 +128,16 @@ async function muatDaftarSesi() {
         id: s.id,
         jadwalId: s.jadwal_id,
         sesiKe: s.sesi_ke,
-        jadwalLabel: `${tanggalPendek(s.tanggal)} ${s.jadwal} - ${s.mapel ?? ''}`.trim(),
-        label: `${tanggalPendek(s.tanggal)} ${s.jadwal} - ${s.mapel ?? ''} (${s.ruang ?? 'Ruang'}, sesi ${s.sesi_ke})${s.ditugaskan ? ' - tugas Anda' : ''}`.trim()
+        ruang: s.ruang ?? 'Ruang',
+        ditugaskan: !!s.ditugaskan,
+        jadwalLabel: `${tanggalPendek(s.tanggal)} ${s.jadwal} - ${s.mapel ?? ''}`.trim()
       })
     )
     sesiOpsi.value = opsi
-    if (!sesiId.value && opsi.length > 0) sesiId.value = opsi[0].id
-    if (!jadwalId.value && opsi.length > 0) jadwalId.value = opsi[0].jadwalId
+    if (!sesiId.value && opsi.length > 0) {
+      sesiId.value = opsi[0].id
+      pilihSesi.value = `${opsi[0].jadwalId}:${opsi[0].sesiKe}`
+    }
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : 'Gagal memuat daftar sesi.'
   }
@@ -287,24 +326,36 @@ watch(sesiId, async (id) => {
   berlangganan(id)
 })
 
-// Mempersempit daftar ruang lewat filter sesi: pilihan ruang yang tidak lagi tampil diganti ke yang pertama.
-watch(filterSesi, () => {
+// Ganti sesi: ruang yang tidak ada pada sesi baru diganti ke ruang pertamanya.
+watch(pilihSesi, () => {
+  filterRuang.value = ''
   if (cakupan.value !== 'ruang') return
-  if (!sesiOpsiTampil.value.some((s) => s.id === sesiId.value)) sesiId.value = sesiOpsiTampil.value[0]?.id ?? null
+  if (!ruangSesiOpsi.value.some((s) => s.id === sesiId.value)) sesiId.value = ruangSesiOpsi.value[0]?.id ?? null
 })
 
-watch([cakupan, jadwalId], async () => {
+watch(cakupan, async () => {
   filterKelas.value = ''
   filterRuang.value = ''
-  filterSesi.value = ''
   if (cakupan.value === 'jadwal') {
+    // Mulai dari semua sesi pada jadwal terpilih (bila jadwal itu punya lebih dari satu sesi).
+    const semua = `${jadwalId.value}:*`
+    if (opsiSesi.value.some((o) => o.nilai === semua)) pilihSesi.value = semua
     berhenti()
     store.setKoneksi('terputus')
     await muatMonitoring()
-  } else if (sesiId.value) {
-    await muatMonitoring()
-    berlangganan(sesiId.value)
+  } else {
+    if (pilihSesi.value.endsWith(':*')) pilihSesi.value = grupSesi.value.find((g) => g.jadwalId === jadwalId.value)?.nilai ?? pilihSesi.value
+    if (sesiId.value) {
+      await muatMonitoring()
+      berlangganan(sesiId.value)
+    }
   }
+})
+
+watch(jadwalId, async () => {
+  if (cakupan.value !== 'jadwal') return
+  filterKelas.value = ''
+  await muatMonitoring()
 })
 
 onMounted(async () => {
@@ -358,54 +409,69 @@ onUnmounted(() => {
       <div v-if="errorMessage" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">{{ errorMessage }}</div>
       <div v-if="feedback" class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800" role="status">{{ feedback }}</div>
 
-      <div class="card flex flex-col gap-3 bg-white p-4 sm:flex-row sm:items-end">
-        <label class="text-xs font-semibold text-slate-600">
-          Cakupan
-          <select id="pilih-cakupan" v-model="cakupan" class="input mt-1">
-            <option value="ruang">Satu ruang</option>
-            <option value="jadwal">Semua ruang pada jadwal</option>
-          </select>
-        </label>
-        <label class="text-xs font-semibold text-slate-600">
-          Sesi
-          <select id="filter-sesi" v-model="filterSesi" class="input mt-1">
-            <option value="">Semua sesi</option>
-            <option v-for="n in sesiKeOpsi" :key="n" :value="n">Sesi {{ n }}</option>
-          </select>
-        </label>
-        <label v-if="cakupan === 'ruang'" class="flex-1 text-xs font-semibold text-slate-600">
-          Sesi ruang
-          <select v-model="sesiId" class="input mt-1">
-            <option v-for="s in sesiOpsiTampil" :key="s.id" :value="s.id">{{ s.label }}</option>
-          </select>
-        </label>
-        <label v-else class="flex-1 text-xs font-semibold text-slate-600">
-          Jadwal
-          <select id="pilih-jadwal" v-model="jadwalId" class="input mt-1">
-            <option v-for="j in jadwalOpsi" :key="j.id" :value="j.id">{{ j.label }}</option>
-          </select>
-        </label>
-        <label v-if="cakupan === 'jadwal'" class="text-xs font-semibold text-slate-600">
-          Ruang
-          <select id="filter-ruang" v-model="filterRuang" class="input mt-1">
-            <option value="">Semua ruang</option>
-            <option v-for="r in ruangOpsi" :key="r" :value="r">{{ r }}</option>
-          </select>
-        </label>
-        <label class="text-xs font-semibold text-slate-600">
-          Kelas
-          <select id="filter-kelas" v-model="filterKelas" class="input mt-1">
-            <option value="">Semua kelas</option>
-            <option v-for="k in kelasOpsi" :key="k" :value="k">{{ k }}</option>
-          </select>
-        </label>
-        <label class="text-xs font-semibold text-slate-600">
-          Filter status
-          <select v-model="filterStatus" class="input mt-1">
-            <option value="semua">Semua</option>
-            <option v-for="(label, key) in LABEL_STATUS" :key="key" :value="key">{{ label }}</option>
-          </select>
-        </label>
+      <div class="card bg-white p-4">
+        <button
+          type="button"
+          class="flex w-full items-center justify-between text-sm font-semibold text-slate-700 sm:hidden"
+          :aria-expanded="filterTerbuka"
+          @click="filterTerbuka = !filterTerbuka"
+        >
+          <span>
+            Filter
+            <span v-if="jumlahFilterAktif > 0" class="ml-1.5 rounded-full bg-brand-100 px-2 py-0.5 text-xs text-brand-700">{{ jumlahFilterAktif }} aktif</span>
+          </span>
+          <svg
+            class="h-5 w-5 text-slate-500 transition-transform"
+            :class="filterTerbuka ? 'rotate-180' : ''"
+            viewBox="0 0 20 20"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.17l3.71-3.94a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
+          </svg>
+        </button>
+        <div :class="[filterTerbuka ? 'mt-3 flex' : 'hidden sm:flex', 'flex-col gap-3 sm:mt-0 sm:flex-row sm:items-end']">
+          <label class="text-xs font-semibold text-slate-600">
+            Cakupan
+            <select id="pilih-cakupan" v-model="cakupan" class="input mt-1">
+              <option value="ruang">Satu ruang</option>
+              <option value="jadwal">Semua ruang</option>
+            </select>
+          </label>
+          <label class="min-w-0 flex-1 text-xs font-semibold text-slate-600">
+            Sesi
+            <select id="pilih-sesi" v-model="pilihSesi" class="input mt-1">
+              <option v-for="o in opsiSesi" :key="o.nilai" :value="o.nilai">{{ o.label }}</option>
+            </select>
+          </label>
+          <label v-if="cakupan === 'ruang'" class="text-xs font-semibold text-slate-600">
+            Ruang
+            <select id="pilih-ruang" v-model="sesiId" class="input mt-1">
+              <option v-for="s in ruangSesiOpsi" :key="s.id" :value="s.id">{{ s.ruang }}</option>
+            </select>
+          </label>
+          <label v-else class="text-xs font-semibold text-slate-600">
+            Ruang
+            <select id="filter-ruang" v-model="filterRuang" class="input mt-1">
+              <option value="">Semua ruang</option>
+              <option v-for="r in ruangOpsi" :key="r" :value="r">{{ r }}</option>
+            </select>
+          </label>
+          <label class="text-xs font-semibold text-slate-600">
+            Kelas
+            <select id="filter-kelas" v-model="filterKelas" class="input mt-1">
+              <option value="">Semua kelas</option>
+              <option v-for="k in kelasOpsi" :key="k" :value="k">{{ k }}</option>
+            </select>
+          </label>
+          <label class="text-xs font-semibold text-slate-600">
+            Filter status
+            <select v-model="filterStatus" class="input mt-1">
+              <option value="semua">Semua</option>
+              <option v-for="(label, key) in LABEL_STATUS" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+        </div>
       </div>
 
       <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">

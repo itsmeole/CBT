@@ -31,6 +31,14 @@ const tampil = computed(() => {
   const k = keyword.value.trim().toLowerCase()
   return k ? baris.value.filter((b) => b.nama_siswa?.toLowerCase().includes(k) || b.nis?.includes(k)) : baris.value
 })
+const UKURAN_HALAMAN = 25
+const halaman = ref(1)
+const totalHalaman = computed(() => Math.max(1, Math.ceil(tampil.value.length / UKURAN_HALAMAN)))
+const tampilHalaman = computed(() => tampil.value.slice((halaman.value - 1) * UKURAN_HALAMAN, halaman.value * UKURAN_HALAMAN))
+const infoHalaman = computed(() => {
+  const total = tampil.value.length
+  return { total, dari: total === 0 ? 0 : (halaman.value - 1) * UKURAN_HALAMAN + 1, sampai: Math.min(total, halaman.value * UKURAN_HALAMAN) }
+})
 const menunggu = computed(() => baris.value.filter((b) => b.status_peserta === 'selesai' && b.nilai_status !== 'final').length)
 const final = computed(() => baris.value.filter((b) => b.nilai_status === 'final' && !b.tidak_mengerjakan).length)
 const tidakMengerjakan = computed(() => baris.value.filter((b) => b.tidak_mengerjakan).length)
@@ -53,6 +61,10 @@ async function muatNilai() {
 }
 
 watch([jadwalId, kelasId], muatNilai)
+// Pencarian atau data baru: kembali ke halaman pertama, dan jaga halaman tetap dalam rentang.
+watch([keyword, baris], () => {
+  halaman.value = 1
+})
 </script>
 
 <template>
@@ -90,7 +102,7 @@ watch([jadwalId, kelasId], muatNilai)
             </tr>
           </thead>
           <tbody>
-            <tr v-for="b in tampil" :key="b.peserta_id" class="border-b border-slate-100">
+            <tr v-for="b in tampilHalaman" :key="b.peserta_id" class="border-b border-slate-100">
               <td class="px-3 py-2 font-medium text-slate-900">{{ b.nama_siswa }}</td>
               <td class="px-3 py-2">{{ b.nis }}</td>
               <td class="px-3 py-2">{{ b.kelas }}</td>
@@ -110,6 +122,15 @@ watch([jadwalId, kelasId], muatNilai)
           </tbody>
         </table>
       </div>
+
+      <nav v-if="infoHalaman.total > UKURAN_HALAMAN" class="flex flex-col gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 sm:flex-row sm:items-center sm:justify-between" aria-label="Paginasi">
+        <span>Menampilkan {{ infoHalaman.dari }}-{{ infoHalaman.sampai }} dari {{ infoHalaman.total }}</span>
+        <div class="flex items-center gap-2">
+          <button class="btn-secondary !min-h-0 !py-1.5 text-xs" :disabled="halaman <= 1" @click="halaman--">Sebelumnya</button>
+          <span class="font-mono">{{ halaman }} / {{ totalHalaman }}</span>
+          <button class="btn-secondary !min-h-0 !py-1.5 text-xs" :disabled="halaman >= totalHalaman" @click="halaman++">Berikutnya</button>
+        </div>
+      </nav>
     </div>
   </StafLayout>
 </template>

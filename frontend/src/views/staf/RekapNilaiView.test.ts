@@ -80,3 +80,35 @@ describe('RekapNilaiView filter', () => {
     wrapper.unmount()
   })
 })
+
+describe('RekapNilaiView paginasi', () => {
+  it('menampilkan 25 baris per halaman dan berpindah halaman', async () => {
+    const banyak = Array.from({ length: 60 }, (_, i) => ({
+      peserta_id: i + 1, nama_siswa: `Siswa ${String(i + 1).padStart(2, '0')}`, nis: String(1000 + i), kelas: 'X-1',
+      status_peserta: 'selesai', nilai_status: 'final', total: '1.00', maksimal: '1.00', nilai_akhir: '100.00'
+    }))
+    get.mockReset().mockImplementation((url: string) => {
+      if (url === '/mapel') return Promise.resolve({ data: { data: [{ id: 1, nama: 'IPA' }] } })
+      if (url === '/kelas') return Promise.resolve({ data: { data: [] } })
+      if (url === '/jadwal') return Promise.resolve({ data: { data: [{ id: 3, nama: 'UTS', mapel_id: 1, mapel: { nama: 'IPA' } }] } })
+      if (url === '/nilai') return Promise.resolve({ data: { data: banyak } })
+      return Promise.reject(new Error(`URL tak terduga: ${url}`))
+    })
+    const wrapper = pasang()
+    await flushPromises()
+
+    expect(wrapper.findAll('tbody tr')).toHaveLength(25)
+    expect(wrapper.text()).toContain('Menampilkan 1-25 dari 60')
+    expect(wrapper.text()).toContain('1 / 3')
+
+    await wrapper.findAll('button').find((b) => b.text() === 'Berikutnya')!.trigger('click')
+    await wrapper.findAll('button').find((b) => b.text() === 'Berikutnya')!.trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(10)
+    expect(wrapper.text()).toContain('Menampilkan 51-60 dari 60')
+
+    await wrapper.find('input[placeholder^="Ketik"]').setValue('Siswa 07')
+    expect(wrapper.text()).not.toContain('Menampilkan')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+    wrapper.unmount()
+  })
+})

@@ -166,26 +166,27 @@ describe('MonitoringPengawasView', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('tugas Anda')
 
-    // Filter sesi mempersempit daftar ruang pada cakupan satu ruang.
-    const opsiRuang = () => wrapper.findAll('select').find((s) => s.text().includes('UTS'))!.findAll('option')
-    expect(opsiRuang()).toHaveLength(2)
-    await wrapper.find('#filter-sesi').setValue('2')
+    // Sesi = jadwal + nomor sesi; Ruang hanya memuat ruang pada sesi itu.
+    expect(wrapper.findAll('#pilih-sesi option')).toHaveLength(2)
+    expect(wrapper.findAll('#pilih-ruang option').map((o) => o.text())).toEqual(['Lab 1'])
+    await wrapper.find('#pilih-sesi').setValue('3:2')
     await flushPromises()
-    expect(opsiRuang()).toHaveLength(1)
+    expect(wrapper.findAll('#pilih-ruang option').map((o) => o.text())).toEqual(['Lab 2'])
     expect(get).toHaveBeenCalledWith('/sesi-ruang/8/monitoring')
-    await wrapper.find('#filter-sesi').setValue('')
+    await wrapper.find('#pilih-sesi').setValue('3:1')
     await flushPromises()
 
     await wrapper.find('#pilih-cakupan').setValue('jadwal')
     await flushPromises()
     expect(get).toHaveBeenCalledWith('/pengawasan/jadwal/3/monitoring')
+    expect((wrapper.find('#pilih-sesi').element as HTMLSelectElement).value).toBe('3:*')
     expect(wrapper.findAll('li')).toHaveLength(2)
     expect(wrapper.text()).toContain('Lab 2')
 
-    await wrapper.find('#filter-sesi').setValue('2')
+    await wrapper.find('#pilih-sesi').setValue('3:2')
     expect(wrapper.findAll('li')).toHaveLength(1)
     expect(wrapper.find('li').text()).toContain('Dewi')
-    await wrapper.find('#filter-sesi').setValue('')
+    await wrapper.find('#pilih-sesi').setValue('3:*')
 
     await wrapper.find('#filter-kelas').setValue('X-2')
     expect(wrapper.findAll('li')).toHaveLength(1)

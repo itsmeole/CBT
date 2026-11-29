@@ -192,6 +192,8 @@ class UjianController extends Controller
             return response()->json(['error' => ['code' => 'FORBIDDEN', 'message' => 'Bukan akun siswa.']], 403);
         }
 
+        app(PengerjaanUjianService::class)->submitKedaluwarsaBerkala();
+
         $peserta = PesertaUjian::with(['sesiRuang.jadwalUjian.mapel', 'sesiRuang.ruang'])
             ->where('siswa_id', $siswa->id)
             ->whereIn('status', ['menunggu', 'mengerjakan', 'terkunci'])

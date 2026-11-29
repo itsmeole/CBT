@@ -13,6 +13,7 @@ use App\Models\PesertaUjian;
 use App\Models\SesiRuang;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -50,8 +51,9 @@ class PengerjaanUjianService
      * saat pemantauan/rekap dibuka, sehingga status tetap benar walau cron server belum aktif.
      *
      * @param  array<int, int>|null  $sesiIds  batasi pada sesi tertentu; null = semua
+     * @param  bool  $sinkron  hitung nilai saat itu juga (tanpa worker antrean)
      */
-    public function submitKedaluwarsa(?array $sesiIds = null): int
+    public function submitKedaluwarsa(?array $sesiIds = null, bool $sinkron = false): int
     {
         $pesertaIds = PesertaUjian::query()
             ->whereIn('status', ['mengerjakan', 'terkunci'])
@@ -78,7 +80,15 @@ class PengerjaanUjianService
 
             if ($sesiRuangId) {
                 $jumlah++;
-                ProsesPenilaianPeserta::dispatch($pesertaId);
+                if ($sinkron) {
+                    try {
+                        ProsesPenilaianPeserta::dispatchSync($pesertaId);
+                    } catch (\Throwable $e) {
+                        report($e);
+                    }
+                } else {
+                    ProsesPenilaianPeserta::dispatch($pesertaId);
+                }
                 event(new PesertaStatusChanged((int) $pesertaId, $sesiRuangId, 'selesai'));
                 event(new PesertaSubmitted((int) $pesertaId, $sesiRuangId));
                 event(new WaktuHabis((int) $pesertaId));
@@ -86,6 +96,17 @@ class PengerjaanUjianService
         }
 
         return $jumlah;
+    }
+
+    /**
+     * Versi berkala untuk dipanggil dari permintaan biasa (mis. polling siswa): paling sering sekali tiap 20 detik
+     * untuk seluruh server, sehingga ujian tetap ditutup otomatis walau cron/penjadwal belum aktif.
+     */
+    public function submitKedaluwarsaBerkala(): void
+    {
+        if (Cache::add('submit-kedaluwarsa-berkala', 1, 20)) {
+            $this->submitKedaluwarsa(null, true);
+        }
     }
 
     /**

@@ -18,7 +18,7 @@ const errorMessage = ref('')
 const jadwalList = ref<any[]>([])
 // Guru hanya mengelola kehadiran di ruang yang ia awasi; memulai ujian dan reset massal tetap operator/superadmin.
 const isGuru = computed(() => auth.role === 'guru')
-const sesiGuru = ref<{ id: number; jadwal: string; mapel: string | null; ruang: string | null; tanggal: string | null; sesi_ke: number }[]>([])
+const sesiGuru = ref<{ id: number; jadwal_id?: number; jadwal: string; mapel: string | null; ruang: string | null; tanggal: string | null; sesi_ke: number }[]>([])
 const selectedSesiId = ref<number | null>(null)
 const sesiData = ref<any>(null)
 const showMulaiModal = ref(false)
@@ -102,24 +102,55 @@ function gantiSesi() {
   void fetchSesiDetail()
 }
 
+/** Daftar sesi ruang yang dapat dipilih, lengkap dengan jadwal dan nomor sesinya. */
 const allSessions = computed(() => {
-  const list: { id: number; label: string }[] = []
   if (isGuru.value) {
     return sesiGuru.value.map((s) => ({
       id: s.id,
-      label: `${tanggalPendek(s.tanggal)} ${s.jadwal} - ${s.mapel ?? ''} (${s.ruang ?? 'Ruang'}, sesi ${s.sesi_ke})`.trim()
+      jadwalId: s.jadwal_id ?? 0,
+      sesiKe: s.sesi_ke,
+      ruang: s.ruang ?? 'Ruang',
+      jadwalLabel: `${tanggalPendek(s.tanggal)} ${s.jadwal} - ${s.mapel ?? ''}`.trim()
     }))
   }
-  jadwalList.value.forEach(j => {
-    (j.sesi_ruang || []).forEach((s: any) => {
+  const list: { id: number; jadwalId: number; sesiKe: number; ruang: string; jadwalLabel: string }[] = []
+  jadwalList.value.forEach((j: any) => {
+    ;(j.sesi_ruang || []).forEach((s: any) => {
       list.push({
         id: s.id,
-        label: `${j.nama} - ${s.ruang?.nama || 'Ruang'} (Sesi ${s.sesi_ke})`
+        jadwalId: j.id,
+        sesiKe: s.sesi_ke,
+        ruang: s.ruang?.nama || 'Ruang',
+        jadwalLabel: `${tanggalPendek(j.tanggal)} ${j.nama}`.trim()
       })
     })
   })
   return list
 })
+
+/** Pilihan "Sesi" = jadwal + nomor sesi; ruangnya dipilih terpisah. */
+const opsiSesi = computed(() => {
+  const peta = new Map<string, { nilai: string; label: string }>()
+  for (const s of allSessions.value) {
+    const nilai = `${s.jadwalId}:${s.sesiKe}`
+    if (!peta.has(nilai)) peta.set(nilai, { nilai, label: `${s.jadwalLabel} - Sesi ${s.sesiKe}` })
+  }
+  return [...peta.values()]
+})
+const sesiTerpilih = computed(() => allSessions.value.find((s) => s.id === selectedSesiId.value) ?? null)
+const pilihSesi = computed({
+  get: () => (sesiTerpilih.value ? `${sesiTerpilih.value.jadwalId}:${sesiTerpilih.value.sesiKe}` : ''),
+  set: (nilai: string) => {
+    const pertama = allSessions.value.find((s) => `${s.jadwalId}:${s.sesiKe}` === nilai)
+    if (pertama) {
+      selectedSesiId.value = pertama.id
+      gantiSesi()
+    }
+  }
+})
+const ruangSesi = computed(() =>
+  allSessions.value.filter((s) => sesiTerpilih.value && s.jadwalId === sesiTerpilih.value.jadwalId && s.sesiKe === sesiTerpilih.value.sesiKe)
+)
 
 /** Sesi ujian lain yang berbagi ruang dan jam yang sama persis (ruang campur kelas/mapel). */
 const sesiSerumpun = computed(() => {
@@ -495,7 +526,7 @@ onUnmounted(() => {
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="h-4 w-4">
               <path fill-rule="evenodd" d="M4.5 5.653c0-1.427 1.529-2.33 2.779-1.643l11.54 6.347c1.295.712 1.295 2.573 0 3.286L7.28 19.99c-1.25.687-2.779-.217-2.779-1.643V5.653Z" clip-rule="evenodd" />
             </svg>
-            <span class="sm:hidden">Mulai serentak</span><span class="hidden sm:inline">Mulai Serentak Semua Ruang</span>
+            Mulai Serentak
           </button>
         </div>
       </div>
@@ -518,28 +549,32 @@ onUnmounted(() => {
       <div class="card mb-6 bg-white p-4 sm:p-5 rounded-2xl">
         <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div class="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3 flex-1 min-w-0">
-            <label for="select-sesi-ruang" class="text-xs font-bold text-slate-600 whitespace-nowrap flex items-center gap-1.5 shrink-0">
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="h-4 w-4 text-brand-600">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" />
-              </svg>
-              <span>Pilih Sesi Ruang:</span>
-            </label>
-            <div class="flex items-center gap-2.5 w-full sm:w-auto flex-1 max-w-xl">
-              <select
-                id="select-sesi-ruang"
-                v-model="selectedSesiId"
-                @change="gantiSesi"
-                :disabled="loading || allSessions.length === 0"
-                class="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 shadow-2xs focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-400 cursor-pointer"
-              >
-                <option v-if="allSessions.length === 0" :value="null" disabled>
-                  -- Tidak ada sesi ruang aktif --
-                </option>
-                <option v-for="s in allSessions" :key="s.id" :value="s.id">
-                  {{ s.label }}
-                </option>
-              </select>
-              <span v-if="loading" class="h-4 w-4 animate-spin rounded-full border-2 border-brand-600 border-t-transparent shrink-0"></span>
+            <div class="flex w-full min-w-0 flex-1 flex-col gap-2.5 sm:flex-row sm:items-end">
+              <label class="min-w-0 flex-1 text-xs font-bold text-slate-600">
+                Sesi
+                <select
+                  id="select-sesi"
+                  v-model="pilihSesi"
+                  :disabled="loading || opsiSesi.length === 0"
+                  class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 shadow-2xs focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-400 cursor-pointer"
+                >
+                  <option v-if="opsiSesi.length === 0" value="" disabled>-- Tidak ada sesi aktif --</option>
+                  <option v-for="o in opsiSesi" :key="o.nilai" :value="o.nilai">{{ o.label }}</option>
+                </select>
+              </label>
+              <label class="text-xs font-bold text-slate-600 sm:w-48">
+                Ruang
+                <select
+                  id="select-sesi-ruang"
+                  v-model="selectedSesiId"
+                  @change="gantiSesi"
+                  :disabled="loading || ruangSesi.length === 0"
+                  class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 shadow-2xs focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-400 cursor-pointer"
+                >
+                  <option v-for="s in ruangSesi" :key="s.id" :value="s.id">{{ s.ruang }}</option>
+                </select>
+              </label>
+              <span v-if="loading" class="h-4 w-4 animate-spin rounded-full border-2 border-brand-600 border-t-transparent shrink-0 self-center"></span>
             </div>
           </div>
 

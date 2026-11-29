@@ -90,6 +90,19 @@ class PesertaTerlambatDanPengawasTest extends TestCase
         $this->assertSame('menunggu', $d['telat']->fresh()->status, 'Hanya tampilan; data peserta yang tidak mulai tidak diubah.');
     }
 
+    public function test_a_student_polling_the_state_closes_expired_exams_without_cron_and_scores_them(): void
+    {
+        $d = $this->fixture();
+        $lama = $d['ruang2'];
+        $lama->update(['waktu_mulai' => now(), 'waktu_selesai' => now()->addMinutes(30)]);
+        Carbon::setTestNow(Carbon::parse('2026-11-04 10:00', 'Asia/Jakarta'));
+
+        $this->actingAs($d['telat']->siswa->user, 'sanctum')->getJson('/api/v1/ujian/state')->assertOk();
+
+        $this->assertSame('selesai', $lama->fresh()->status);
+        $this->assertNotNull($lama->fresh()->nilai, 'Nilai dihitung langsung tanpa worker antrean.');
+    }
+
     public function test_a_supervisor_can_unlock_and_reset_login_in_other_rooms_on_the_same_day_but_not_manage_attendance(): void
     {
         $d = $this->fixture();

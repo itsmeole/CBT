@@ -195,7 +195,7 @@ class PengawasanController extends Controller
         }
 
         $sesi = SesiRuang::with(['jadwalUjian.mapel', 'ruang'])->findOrFail($sesiRuangId);
-        app(PengerjaanUjianService::class)->submitKedaluwarsa([$sesi->id]);
+        app(PengerjaanUjianService::class)->submitKedaluwarsa([$sesi->id], true);
         $peserta = PesertaUjian::query()
             ->with(['siswa.user', 'siswa.kelas', 'jawaban', 'sesiRuang.jadwalUjian'])
             ->where('sesi_ruang_id', $sesiRuangId)
@@ -235,7 +235,7 @@ class PengawasanController extends Controller
 
         $namaRuang = $boleh->mapWithKeys(fn (SesiRuang $sesi): array => [$sesi->id => $sesi->ruang?->nama]);
         $sesiKe = $boleh->mapWithKeys(fn (SesiRuang $sesi): array => [$sesi->id => $sesi->sesi_ke]);
-        app(PengerjaanUjianService::class)->submitKedaluwarsa($boleh->pluck('id')->all());
+        app(PengerjaanUjianService::class)->submitKedaluwarsa($boleh->pluck('id')->all(), true);
         $peserta = PesertaUjian::query()
             ->with(['siswa.user', 'siswa.kelas', 'jawaban', 'sesiRuang.jadwalUjian'])
             ->whereIn('sesi_ruang_id', $boleh->pluck('id'))
