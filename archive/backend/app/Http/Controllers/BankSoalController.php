@@ -4,8 +4,12 @@ namespace App\Http\Controllers;
 
 use App\Models\BankSoal;
 use App\Models\GuruMapel;
+use App\Models\JadwalUjian;
 use App\Models\Media;
 use App\Models\OpsiSoal;
+use App\Models\PesertaUjian;
+use App\Models\SesiRuang;
+use App\Services\AuditLogService;
 use App\Services\HtmlSanitizerService;
 use App\Services\OtorisasiCbtService;
 use App\Services\PenilaianService;
@@ -18,7 +22,7 @@ use Illuminate\Support\Str;
 
 class BankSoalController extends Controller
 {
-    public function __construct(private readonly OtorisasiCbtService $otorisasi) {}
+    public function __construct(private readonly OtorisasiCbtService $otorisasi, private readonly AuditLogService $auditLog) {}
 
     public function index(Request $request): JsonResponse
     {
@@ -137,9 +141,9 @@ class BankSoalController extends Controller
             }
         }
 
-        if ($this->digunakanDiJadwal($soal->id)) {
-            return response()->json(['error' => ['code' => 'IN_USE', 'message' => 'Soal sudah digunakan pada jadwal ujian dan tidak dapat diubah. Buat soal baru sebagai versi berikutnya.']], 422);
-        }
+        // Soal yang sudah dijadwalkan tetap boleh dikoreksi (typo/kunci salah) untuk keperluan mendesak. Opsi lama
+        // diperbarui di tempat agar ID-nya tetap dan jawaban siswa yang sedang mengerjakan tidak rusak.
+        $terpakai = $this->digunakanDiJadwal($soal->id);
 
         $validated = $request->validate([
             'konten' => 'sometimes|required|string',
@@ -169,7 +173,14 @@ class BankSoalController extends Controller
             ]], 422);
         }
 
-        return DB::transaction(function () use ($soal, $validated) {
+        if ($terpakai && isset($validated['opsi']) && $this->jumlahOpsiBerubah($soal, $validated['opsi'])) {
+            return response()->json(['error' => [
+                'code' => 'IN_USE',
+                'message' => 'Soal sudah dipakai pada jadwal ujian: teks, gambar, dan kunci boleh diperbaiki, tetapi jumlah opsi tidak boleh ditambah atau dikurangi. Buat soal baru bila perlu mengubah jumlah opsi.',
+            ]], 422);
+        }
+
+        return DB::transaction(function () use ($soal, $validated, $terpakai, $request) {
             if (isset($validated['konten'])) {
                 $validated['konten'] = HtmlSanitizerService::sanitize($validated['konten']);
             }
@@ -179,9 +190,12 @@ class BankSoalController extends Controller
             if (isset($validated['rubrik'])) {
                 $validated['rubrik'] = HtmlSanitizerService::sanitize($validated['rubrik']);
             }
+            $kunciLama = $soal->kunci;
             $soal->update($validated);
 
-            if (isset($validated['opsi'])) {
+            if (isset($validated['opsi']) && $terpakai) {
+                $this->perbaruiOpsiDiTempat($soal, $validated['opsi']);
+            } elseif (isset($validated['opsi'])) {
                 $soal->opsiSoal()->delete();
                 $urutanPerSisi = [];
                 foreach ($validated['opsi'] as $idx => $opsiData) {
@@ -198,9 +212,29 @@ class BankSoalController extends Controller
                 }
             }
 
+            // Kunci yang dikoreksi pada soal terjadwal: nilai peserta yang sudah selesai dihitung ulang otomatis
+            // (penilaian bersifat idempoten dan koreksi essay manual tidak tertimpa).
+            $dinilaiUlang = 0;
+            if ($terpakai && array_key_exists('kunci', $validated) && $soal->fresh()->kunci !== $kunciLama) {
+                $dinilaiUlang = $this->nilaiUlangPesertaSelesai($soal->id);
+            }
+
+            if ($terpakai) {
+                $this->auditLog->record($request->user(), 'soal.diubah_terjadwal', 'bank_soal', $soal->id, [
+                    'jadwal_terkait' => $this->jumlahJadwalTerkait($soal->id),
+                    'bagian' => array_keys($validated),
+                    'nilai_dihitung_ulang' => $dinilaiUlang,
+                ], $request);
+            }
+
             return response()->json([
                 'data' => $soal->load(['opsiSoal', 'mapel']),
-                'message' => 'Soal berhasil diperbarui.',
+                'message' => $terpakai
+                    ? 'Soal berhasil diperbarui. Soal ini sudah dijadwalkan: perubahan langsung berlaku untuk siswa yang membuka atau memuat ulang soalnya.'
+                        .($dinilaiUlang > 0 ? " Nilai {$dinilaiUlang} peserta yang sudah selesai dihitung ulang otomatis." : '')
+                    : 'Soal berhasil diperbarui.',
+                'terpakai' => $terpakai,
+                'nilai_dihitung_ulang' => $dinilaiUlang,
             ]);
         });
     }
@@ -376,6 +410,67 @@ class BankSoalController extends Controller
         }
 
         return $path;
+    }
+
+    /**
+     * Hitung ulang (langsung setelah transaksi tersimpan) nilai peserta berstatus selesai pada jadwal yang memakai soal ini.
+     */
+    private function nilaiUlangPesertaSelesai(int $soalId): int
+    {
+        $jadwalIds = DB::table('paket_soal_item')
+            ->join('jadwal_ujian', 'jadwal_ujian.paket_soal_id', '=', 'paket_soal_item.paket_soal_id')
+            ->where('paket_soal_item.bank_soal_id', $soalId)
+            ->whereNull('jadwal_ujian.deleted_at')
+            ->pluck('jadwal_ujian.id');
+        $jadwalIds = JadwalUjian::query()->whereIn('id', $jadwalIds)->get()
+            ->filter(fn (JadwalUjian $j): bool => $j->soal_snapshot === null || in_array($soalId, $j->soal_snapshot, true))
+            ->pluck('id');
+
+        $pesertaIds = PesertaUjian::query()
+            ->where('status', 'selesai')
+            ->whereIn('sesi_ruang_id', SesiRuang::query()->whereIn('jadwal_ujian_id', $jadwalIds)->select('id'))
+            ->pluck('id');
+        $penilaian = app(PenilaianService::class);
+        DB::afterCommit(fn () => $pesertaIds->each(fn (int $pesertaId): bool => $penilaian->nilaiSekarang($pesertaId)));
+
+        return $pesertaIds->count();
+    }
+
+    private function jumlahJadwalTerkait(int $soalId): int
+    {
+        return DB::table('paket_soal_item')
+            ->join('jadwal_ujian', 'jadwal_ujian.paket_soal_id', '=', 'paket_soal_item.paket_soal_id')
+            ->where('paket_soal_item.bank_soal_id', $soalId)
+            ->whereNull('jadwal_ujian.deleted_at')
+            ->distinct()
+            ->count('jadwal_ujian.id');
+    }
+
+    /**
+     * @param  array<int, array{konten: string, sisi?: ?string}>  $opsiBaru
+     */
+    private function jumlahOpsiBerubah(BankSoal $soal, array $opsiBaru): bool
+    {
+        $lama = $soal->opsiSoal->groupBy(fn ($o): string => (string) $o->sisi)->map->count()->sortKeys()->all();
+        $baru = collect($opsiBaru)->groupBy(fn (array $o): string => (string) ($o['sisi'] ?? ''))->map->count()->sortKeys()->all();
+
+        return $lama !== $baru;
+    }
+
+    /**
+     * Perbarui isi opsi tanpa mengganti ID (pencocokan per sisi dan urutan); jumlah opsi sudah dipastikan sama.
+     *
+     * @param  array<int, array{konten: string, sisi?: ?string}>  $opsiBaru
+     */
+    private function perbaruiOpsiDiTempat(BankSoal $soal, array $opsiBaru): void
+    {
+        $perSisi = $soal->opsiSoal->sortBy(['urutan', 'id'])->groupBy(fn ($o): string => (string) $o->sisi);
+        $urutanPerSisi = [];
+        foreach ($opsiBaru as $opsiData) {
+            $sisi = (string) ($opsiData['sisi'] ?? '');
+            $indeks = $urutanPerSisi[$sisi] = ($urutanPerSisi[$sisi] ?? -1) + 1;
+            $perSisi[$sisi]->values()[$indeks]->update(['konten' => HtmlSanitizerService::sanitize($opsiData['konten'])]);
+        }
     }
 
     private function digunakanDiJadwal(int $soalId): bool

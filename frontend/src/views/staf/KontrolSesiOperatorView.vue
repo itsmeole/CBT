@@ -18,7 +18,7 @@ const errorMessage = ref('')
 const jadwalList = ref<any[]>([])
 // Guru hanya mengelola kehadiran di ruang yang ia awasi; memulai ujian dan reset massal tetap operator/superadmin.
 const isGuru = computed(() => auth.role === 'guru')
-const sesiGuru = ref<{ id: number; jadwal_id?: number; jadwal: string; mapel: string | null; ruang: string | null; tanggal: string | null; sesi_ke: number }[]>([])
+const sesiGuru = ref<{ id: number; ditugaskan?: boolean; jadwal_id?: number; jadwal: string; mapel: string | null; ruang: string | null; tanggal: string | null; sesi_ke: number; kelompok?: string; kelompok_jadwal?: string[]; kelompok_mapel?: string[] }[]>([])
 const selectedSesiId = ref<number | null>(null)
 const sesiData = ref<any>(null)
 const showMulaiModal = ref(false)
@@ -39,7 +39,8 @@ async function fetchJadwalList() {
   try {
     if (isGuru.value) {
       const res = await apiClient.get('/pengawasan/sesi')
-      sesiGuru.value = res.data.data || []
+      // Daftar pengawasan juga memuat ruang lain pada hari yang sama (untuk membantu di Monitoring); presensi hanya untuk ruang yang ditugaskan.
+      sesiGuru.value = (res.data.data || []).filter((s: { ditugaskan?: boolean }) => s.ditugaskan !== false)
       if (!selectedSesiId.value) {
         // Utamakan sesi hari ini; bila tidak ada, sesi terbaru.
         const hariIni = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' })
@@ -102,76 +103,91 @@ function gantiSesi() {
   void fetchSesiDetail()
 }
 
-/** Daftar sesi ruang yang dapat dipilih, lengkap dengan jadwal dan nomor sesinya. */
-const allSessions = computed(() => {
+interface SesiPilihan {
+  id: number
+  /** Kunci kelompok serumpun: tanggal dan jam sama (semua ruang dan mapel pada jam itu satu pilihan). */
+  kelompok: string
+  sesiKe: number
+  ruang: string
+  tanggal: string | null
+  jadwalNama: string[]
+  mapelNama: string[]
+}
+
+/** Daftar sesi ruang yang dapat dipilih; guru memakai kunci kelompok dari server, operator memakai aturan yang sama. */
+const allSessions = computed<SesiPilihan[]>(() => {
   if (isGuru.value) {
     return sesiGuru.value.map((s) => ({
       id: s.id,
-      jadwalId: s.jadwal_id ?? 0,
+      kelompok: s.kelompok ?? `${s.jadwal_id ?? 0}:${s.sesi_ke}`,
       sesiKe: s.sesi_ke,
       ruang: s.ruang ?? 'Ruang',
-      jadwalLabel: `${tanggalPendek(s.tanggal)} ${s.jadwal} - ${s.mapel ?? ''}`.trim()
+      tanggal: s.tanggal,
+      jadwalNama: s.kelompok_jadwal ?? (s.jadwal ? [s.jadwal] : []),
+      mapelNama: s.kelompok_mapel ?? (s.mapel ? [s.mapel] : [])
     }))
   }
-  const list: { id: number; jadwalId: number; sesiKe: number; ruang: string; jadwalLabel: string }[] = []
+  const list: SesiPilihan[] = []
   jadwalList.value.forEach((j: any) => {
+    const tanggal = j.tanggal ? String(j.tanggal).slice(0, 10) : null
     ;(j.sesi_ruang || []).forEach((s: any) => {
       list.push({
         id: s.id,
-        jadwalId: j.id,
+        // Selaras dengan TokenUjianService::sesiSerumpun: tanggal, jam mulai, dan jam akhir yang sama.
+        kelompok: s.jam_mulai && s.jam_akhir ? `${tanggal ?? ''}|${s.jam_mulai}|${s.jam_akhir}` : `${j.id}:${s.sesi_ke}`,
         sesiKe: s.sesi_ke,
         ruang: s.ruang?.nama || 'Ruang',
-        jadwalLabel: `${tanggalPendek(j.tanggal)} ${j.nama}`.trim()
+        tanggal,
+        jadwalNama: j.nama ? [j.nama] : [],
+        mapelNama: j.mapel?.nama ? [j.mapel.nama] : []
       })
     })
   })
-  return list
+  // Operator: nama jadwal dan mapel kelompok dikumpulkan dari semua sesi serumpun.
+  const perKelompok = new Map<string, { jadwal: Set<string>; mapel: Set<string> }>()
+  for (const s of list) {
+    const g = perKelompok.get(s.kelompok) ?? { jadwal: new Set<string>(), mapel: new Set<string>() }
+    s.jadwalNama.forEach((n) => g.jadwal.add(n))
+    s.mapelNama.forEach((n) => g.mapel.add(n))
+    perKelompok.set(s.kelompok, g)
+  }
+  return list.map((s) => ({ ...s, jadwalNama: [...perKelompok.get(s.kelompok)!.jadwal], mapelNama: [...perKelompok.get(s.kelompok)!.mapel] }))
 })
 
-/** Pilihan "Sesi" = jadwal + nomor sesi; ruangnya dipilih terpisah. */
+/** Satu pilihan "Sesi" per kelompok serumpun, tanpa menyebut satu mapel saja. */
 const opsiSesi = computed(() => {
   const peta = new Map<string, { nilai: string; label: string }>()
   for (const s of allSessions.value) {
-    const nilai = `${s.jadwalId}:${s.sesiKe}`
-    if (!peta.has(nilai)) peta.set(nilai, { nilai, label: `${s.jadwalLabel} - Sesi ${s.sesiKe}` })
+    if (peta.has(s.kelompok)) continue
+    const nama = s.jadwalNama.length <= 1 ? (s.jadwalNama[0] ?? '') : s.jadwalNama.length === 2 ? s.jadwalNama.join(' + ') : `${s.jadwalNama.length} jadwal`
+    const mapel = s.mapelNama.length > 1 ? ` (${s.mapelNama.length} mapel)` : s.mapelNama.length === 1 ? ` - ${s.mapelNama[0]}` : ''
+    peta.set(s.kelompok, { nilai: s.kelompok, label: `${tanggalPendek(s.tanggal)} ${nama} - Sesi ${s.sesiKe}${mapel}`.replace(/\s+/g, ' ').trim() })
   }
   return [...peta.values()]
 })
 const sesiTerpilih = computed(() => allSessions.value.find((s) => s.id === selectedSesiId.value) ?? null)
 const pilihSesi = computed({
-  get: () => (sesiTerpilih.value ? `${sesiTerpilih.value.jadwalId}:${sesiTerpilih.value.sesiKe}` : ''),
+  get: () => sesiTerpilih.value?.kelompok ?? '',
   set: (nilai: string) => {
-    const pertama = allSessions.value.find((s) => `${s.jadwalId}:${s.sesiKe}` === nilai)
+    const pertama = allSessions.value.find((s) => s.kelompok === nilai)
     if (pertama) {
       selectedSesiId.value = pertama.id
       gantiSesi()
     }
   }
 })
-const ruangSesi = computed(() =>
-  allSessions.value.filter((s) => sesiTerpilih.value && s.jadwalId === sesiTerpilih.value.jadwalId && s.sesiKe === sesiTerpilih.value.sesiKe)
-)
-
-/** Sesi ujian lain yang berbagi ruang dan jam yang sama persis (ruang campur kelas/mapel). */
-const sesiSerumpun = computed(() => {
-  if (isGuru.value || !selectedSesiId.value) return []
-  for (const j of jadwalList.value) {
-    const sesi = (j.sesi_ruang || []).find((x: any) => x.id === selectedSesiId.value)
-    if (!sesi) continue
-    const tanggal = String(j.tanggal).slice(0, 10)
-    return jadwalList.value.flatMap((lain: any) =>
-      (lain.sesi_ruang || [])
-        .filter((x: any) => x.id !== sesi.id && x.ruang_id === sesi.ruang_id && x.jam_mulai === sesi.jam_mulai && x.jam_akhir === sesi.jam_akhir && String(lain.tanggal).slice(0, 10) === tanggal)
-        .map((x: any) => ({ id: x.id, label: lain.mapel?.nama || lain.nama }))
-    )
-  }
-  return []
+/** Ruang pada kelompok terpilih, tanpa duplikat (ruang yang dipakai beberapa mapel muncul sekali). */
+const ruangSesi = computed(() => {
+  const dilihat = new Set<string>()
+  return allSessions.value.filter((s) => {
+    if (!sesiTerpilih.value || s.kelompok !== sesiTerpilih.value.kelompok || dilihat.has(s.ruang)) return false
+    dilihat.add(s.ruang)
+    return true
+  })
 })
 
-function bukaSesiSerumpun(id: number) {
-  selectedSesiId.value = id
-  gantiSesi()
-}
+/** Beberapa mapel/tingkat diujikan bersamaan di ruang ini: daftar peserta digabung dan diberi label mapel. */
+const banyakMapel = computed(() => (sesiData.value?.sesi_serumpun_ids?.length ?? 0) > 1)
 
 const filteredPeserta = computed(() => {
   if (!sesiData.value?.peserta_ujian) return []
@@ -251,7 +267,7 @@ async function mulaiSesiUjian() {
   errorMessage.value = ''
   feedbackMessage.value = ''
   try {
-    const res = await apiClient.post(`/sesi-ruang/${selectedSesiId.value}/mulai`)
+    const res = await apiClient.post(`/sesi-ruang/${selectedSesiId.value}/mulai`, { semua_serumpun: true })
     feedbackMessage.value = res.data.message || 'Ujian berhasil dimulai.'
     showMulaiModal.value = false
     await fetchSesiDetail()
@@ -265,6 +281,7 @@ async function mulaiSesiUjian() {
 interface KesiapanRuang {
   sesi_id: number
   ruang: string | null
+  mapel?: string | null
   sesi_ke: number
   total: number
   siap: number
@@ -414,7 +431,7 @@ function promptResetSemuaLoginSesi() {
   if (jadwalId === null) return
   openActionModal({
     title: 'Reset Login Serentak Semua Ruang',
-    message: 'Reset sesi login semua siswa yang belum selesai di SEMUA ruang pada jadwal ini sekaligus? Siswa dapat segera login kembali; kunci, jawaban, dan sisa waktu tidak berubah. Gunakan bila terjadi kendala jaringan massal.',
+    message: 'Reset sesi login semua siswa yang belum selesai di SEMUA ruang dan mapel pada sesi ini sekaligus? Siswa dapat segera login kembali; kunci, jawaban, dan sisa waktu tidak berubah. Gunakan bila terjadi kendala jaringan massal.',
     confirmText: 'Ya, Reset Serentak',
     theme: 'amber',
     handler: async () => {
@@ -498,7 +515,7 @@ onUnmounted(() => {
             @click="promptResetSemuaLoginSesi"
             :disabled="jadwalIdTerpilih === null || actionLoading"
             class="btn-secondary !min-h-0 !py-2 text-xs border-amber-300 text-amber-700 bg-amber-50/50 hover:bg-amber-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            title="Reset login semua siswa yang belum selesai di semua ruang pada jadwal ini"
+            title="Reset login semua siswa yang belum selesai di semua ruang dan mapel pada sesi ini"
           >
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" class="h-4 w-4">
               <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
@@ -521,7 +538,7 @@ onUnmounted(() => {
             @click="bukaMulaiSerentak"
             :disabled="jadwalIdTerpilih === null || actionLoading"
             class="btn-primary !min-h-0 !py-2 text-xs bg-emerald-600 hover:bg-emerald-700 flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs"
-            title="Mulai ujian di semua ruang pada jadwal ini sekaligus"
+            title="Mulai ujian di semua ruang dan semua mapel pada sesi ini sekaligus"
           >
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="h-4 w-4">
               <path fill-rule="evenodd" d="M4.5 5.653c0-1.427 1.529-2.33 2.779-1.643l11.54 6.347c1.295.712 1.295 2.573 0 3.286L7.28 19.99c-1.25.687-2.779-.217-2.779-1.643V5.653Z" clip-rule="evenodd" />
@@ -547,7 +564,7 @@ onUnmounted(() => {
 
       <!-- Sesi Selector Bar -->
       <div class="card mb-6 bg-white p-4 sm:p-5 rounded-2xl">
-        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div class="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3 flex-1 min-w-0">
             <div class="flex w-full min-w-0 flex-1 flex-col gap-2.5 sm:flex-row sm:items-end">
               <label class="min-w-0 flex-1 text-xs font-bold text-slate-600">
@@ -579,7 +596,7 @@ onUnmounted(() => {
           </div>
 
           <!-- Token Info -->
-          <div v-if="sesiData?.token_ujian" class="flex items-center gap-2.5 bg-slate-50 border border-slate-200/80 px-3.5 py-2 rounded-xl shrink-0 self-start md:self-auto">
+          <div v-if="sesiData?.token_ujian" class="flex items-center gap-2.5 bg-slate-50 border border-slate-200/80 px-3.5 py-2 rounded-xl shrink-0 self-start md:self-end">
             <span class="text-xs font-semibold text-slate-500 whitespace-nowrap">Token Ujian:</span>
             <span class="font-mono text-base font-extrabold tracking-widest text-brand-700 bg-white px-2.5 py-0.5 rounded-lg border border-brand-200 shadow-2xs">
               {{ sesiData.token_ujian.kode }}
@@ -599,15 +616,9 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="sesiSerumpun.length > 0" class="flex flex-wrap items-center gap-2 rounded-xl border border-brand-200 bg-brand-50/60 px-3.5 py-2.5 text-xs text-slate-700">
-        <span class="font-semibold">Ruang ini dipakai bersama ujian lain:</span>
-        <button
-          v-for="x in sesiSerumpun"
-          :key="x.id"
-          type="button"
-          class="rounded-lg border border-brand-300 bg-white px-2.5 py-1 font-medium text-brand-700 hover:bg-brand-50 cursor-pointer"
-          @click="bukaSesiSerumpun(x.id)"
-        >{{ x.label }}</button>
+      <div v-if="banyakMapel" class="rounded-xl border border-brand-200 bg-brand-50/60 px-3.5 py-2.5 text-xs text-slate-700">
+        <span class="font-semibold">Ruang ini dipakai bersama:</span>
+        {{ sesiData?.mapel_gabungan }}. Presensi dan Mulai Ruang berlaku untuk semua mapel di ruang ini; token cukup satu.
       </div>
 
       <!-- Empty State if No Sessions Exist -->
@@ -640,7 +651,7 @@ onUnmounted(() => {
           </div>
           <div>
             <p class="text-xs text-slate-400">Mata Pelajaran</p>
-            <p class="text-sm font-bold text-slate-800">{{ sesiData.jadwal_ujian?.mapel?.nama }}</p>
+            <p class="text-sm font-bold text-slate-800">{{ sesiData.mapel_gabungan || sesiData.jadwal_ujian?.mapel?.nama }}</p>
           </div>
           <div>
             <p class="text-xs text-slate-400">Ruang & Sesi</p>
@@ -753,7 +764,10 @@ onUnmounted(() => {
                     />
                   </td>
                   <td class="p-3 font-mono font-medium text-slate-900">{{ p.siswa?.nis }}</td>
-                  <td class="p-3 font-medium text-slate-900">{{ p.siswa?.user?.name || p.siswa?.nama || '-' }}</td>
+                  <td class="p-3 font-medium text-slate-900">
+                    {{ p.siswa?.user?.name || p.siswa?.nama || '-' }}
+                    <span v-if="banyakMapel && p.mapel_nama" class="ml-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">{{ p.mapel_nama }}</span>
+                  </td>
                   <td class="p-3">{{ p.siswa?.kelas?.nama || '-' }}</td>
                   <td class="p-3">
                     <span
@@ -881,7 +895,7 @@ onUnmounted(() => {
                 </thead>
                 <tbody>
                   <tr v-for="r in kesiapanSerentak.ruang" :key="r.sesi_id" class="border-t border-slate-100">
-                    <td class="px-3 py-2 font-medium text-slate-800">{{ r.ruang ?? 'Ruang' }} <span class="text-slate-400">(sesi {{ r.sesi_ke }})</span></td>
+                    <td class="px-3 py-2 font-medium text-slate-800">{{ r.ruang ?? 'Ruang' }} <span v-if="r.mapel" class="text-slate-500">- {{ r.mapel }}</span> <span class="text-slate-400">(sesi {{ r.sesi_ke }})</span></td>
                     <td class="px-3 py-2 text-right font-bold" :class="r.siap > 0 ? 'text-emerald-700' : 'text-slate-400'">{{ r.siap }}</td>
                     <td class="px-3 py-2 text-right" :class="r.perlu_verifikasi > 0 ? 'font-bold text-amber-700' : 'text-slate-400'">{{ r.perlu_verifikasi }}</td>
                     <td class="px-3 py-2 text-right text-slate-600">{{ r.belum_masuk }}</td>

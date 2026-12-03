@@ -324,11 +324,65 @@ class Fase1Test extends TestCase
             ->assertOk();
         $this->assertSame('1.00', (string) JadwalUjian::findOrFail($jadwalId)->bobot_snapshot['pg']);
 
+        // Soal terjadwal tidak boleh dihapus (koreksi isi diuji terpisah).
         $admin = User::factory()->role('superadmin')->create();
-        $this->actingAs($admin, 'sanctum')
-            ->putJson("/api/v1/bank-soal/{$soal->id}", ['konten' => 'Tidak boleh berubah'])
-            ->assertStatus(422)
-            ->assertJsonPath('error.code', 'IN_USE');
+        $this->actingAs($admin, 'sanctum')->deleteJson("/api/v1/bank-soal/{$soal->id}")->assertStatus(422)->assertJsonPath('error.code', 'IN_USE');
+    }
+
+    public function test_editing_a_scheduled_question_updates_options_in_place_and_blocks_changing_option_count(): void
+    {
+        $ta = TahunAjaran::create(['nama' => '2026/2027', 'semester' => 1, 'aktif' => true]);
+        $mapel = Mapel::create(['kode' => 'BAR', 'nama' => 'Bahasa Arab']);
+        $guru = Guru::create(['user_id' => User::factory()->role('guru')->create()->id]);
+        $soal = BankSoal::create(['guru_id' => $guru->id, 'mapel_id' => $mapel->id, 'tipe' => 'pg', 'konten' => 'Arti kata?', 'kunci' => 'B']);
+        $opsiA = OpsiSoal::create(['bank_soal_id' => $soal->id, 'konten' => 'Kntin', 'urutan' => 1]);
+        $opsiB = OpsiSoal::create(['bank_soal_id' => $soal->id, 'konten' => 'Musala', 'urutan' => 2]);
+        $paket = PaketSoal::create(['mapel_id' => $mapel->id, 'guru_id' => $guru->id, 'nama' => 'Paket']);
+        PaketSoalItem::create(['paket_soal_id' => $paket->id, 'bank_soal_id' => $soal->id, 'urutan' => 1]);
+        JadwalUjian::create(['mapel_id' => $mapel->id, 'tahun_ajaran_id' => $ta->id, 'paket_soal_id' => $paket->id, 'nama' => 'UTS', 'tanggal' => '2026-11-03', 'durasi_menit' => 60, 'bobot_snapshot' => ['pg' => '1.00'], 'soal_snapshot' => [$soal->id]]);
+        $operator = User::factory()->role('operator')->create();
+
+        $this->actingAs($operator, 'sanctum')->putJson("/api/v1/bank-soal/{$soal->id}", [
+            'konten' => 'Arti kata ini?', 'kunci' => 'A', 'opsi' => [['konten' => 'Kantin'], ['konten' => 'Musala']],
+        ])->assertOk();
+
+        $this->assertSame('Kantin', $opsiA->fresh()->konten);
+        $this->assertSame('A', $soal->fresh()->kunci);
+        $this->assertSame([$opsiA->id, $opsiB->id], $soal->fresh()->opsiSoal->sortBy('urutan')->pluck('id')->all());
+        $this->assertDatabaseHas('log_aktivitas', ['aksi' => 'soal.diubah_terjadwal', 'target_id' => $soal->id]);
+
+        $this->actingAs($operator, 'sanctum')->putJson("/api/v1/bank-soal/{$soal->id}", [
+            'opsi' => [['konten' => 'Kantin'], ['konten' => 'Musala'], ['konten' => 'Lapangan']],
+        ])->assertStatus(422)->assertJsonPath('error.code', 'IN_USE');
+        $this->assertSame(2, $soal->fresh()->opsiSoal()->count());
+    }
+
+    public function test_correcting_the_key_of_a_scheduled_question_regrades_finished_participants_automatically(): void
+    {
+        $ta = TahunAjaran::create(['nama' => '2026/2027', 'semester' => 1, 'aktif' => true]);
+        $mapel = Mapel::create(['kode' => 'BAR', 'nama' => 'Bahasa Arab']);
+        $guru = Guru::create(['user_id' => User::factory()->role('guru')->create()->id]);
+        $kelas = Kelas::create(['nama' => '7A', 'tingkat' => '7', 'tahun_ajaran_id' => $ta->id]);
+        $soal = BankSoal::create(['guru_id' => $guru->id, 'mapel_id' => $mapel->id, 'tipe' => 'pg', 'konten' => 'Arti kata?', 'kunci' => 'B']);
+        OpsiSoal::create(['bank_soal_id' => $soal->id, 'konten' => 'Kantin', 'urutan' => 1]);
+        OpsiSoal::create(['bank_soal_id' => $soal->id, 'konten' => 'Musala', 'urutan' => 2]);
+        $paket = PaketSoal::create(['mapel_id' => $mapel->id, 'guru_id' => $guru->id, 'nama' => 'Paket']);
+        PaketSoalItem::create(['paket_soal_id' => $paket->id, 'bank_soal_id' => $soal->id, 'urutan' => 1]);
+        $jadwal = JadwalUjian::create(['mapel_id' => $mapel->id, 'tahun_ajaran_id' => $ta->id, 'paket_soal_id' => $paket->id, 'nama' => 'UTS', 'tanggal' => '2026-11-03', 'durasi_menit' => 60, 'bobot_snapshot' => ['pg' => '1.00'], 'soal_snapshot' => [$soal->id]]);
+        $sesi = SesiRuang::create(['jadwal_ujian_id' => $jadwal->id, 'ruang_id' => Ruang::create(['nama' => 'R1', 'kapasitas' => 30])->id, 'sesi_ke' => 1, 'jam_mulai' => '08:00', 'jam_akhir' => '10:00']);
+        $siswa = Siswa::create(['user_id' => User::factory()->role('siswa')->create()->id, 'nis' => '1', 'kelas_id' => $kelas->id]);
+        $peserta = PesertaUjian::create(['siswa_id' => $siswa->id, 'sesi_ruang_id' => $sesi->id, 'status' => 'selesai', 'hadir' => true]);
+        JawabanSiswa::create(['peserta_ujian_id' => $peserta->id, 'bank_soal_id' => $soal->id, 'jawaban' => 'A', 'client_seq' => 1, 'skor' => '0.00']);
+        app(PenilaianService::class)->nilaiPeserta($peserta);
+        $this->assertSame('0.00', (string) $peserta->nilai()->value('nilai_akhir'));
+
+        // Kunci yang tadinya salah (B) dikoreksi menjadi A: nilai siswa yang sudah selesai ikut diperbaiki tanpa tombol tambahan.
+        $respons = $this->actingAs(User::factory()->role('operator')->create(), 'sanctum')->putJson("/api/v1/bank-soal/{$soal->id}", [
+            'kunci' => 'A', 'opsi' => [['konten' => 'Kantin'], ['konten' => 'Musala']],
+        ])->assertOk()->assertJsonPath('nilai_dihitung_ulang', 1);
+
+        $this->assertSame('100.00', (string) $peserta->nilai()->value('nilai_akhir'));
+        $this->assertStringContainsString('dihitung ulang otomatis', $respons->json('message'));
     }
 
     public function test_complete_siswa_exam_lifecycle_without_exposing_score(): void
@@ -488,10 +542,8 @@ class Fase1Test extends TestCase
         $this->assertArrayNotHasKey('nilai', $submitRes->json());
         $this->assertArrayNotHasKey('skor', $submitRes->json());
 
-        Queue::assertPushed(ProsesPenilaianPeserta::class, fn ($job) => $job->pesertaId === $peserta->id);
-        (new ProsesPenilaianPeserta($peserta->id))->handle(app(PenilaianService::class));
-
-        // Verifikasi penilaian berjalan dari job queue.
+        // Nilai dihitung langsung saat submit, tanpa menunggu worker antrean (antrean di sini dipalsukan).
+        Queue::assertNotPushed(ProsesPenilaianPeserta::class);
         $this->assertDatabaseHas('nilai', [
             'total' => 10.00,
             'nilai_akhir' => 100.00,
@@ -512,6 +564,6 @@ class Fase1Test extends TestCase
         $this->artisan('app:submit-peserta-kedaluwarsa')->assertExitCode(0);
         $this->assertDatabaseHas('peserta_ujian', ['id' => $pesertaTerkunci->id, 'status' => 'selesai']);
         $this->assertSame($batasWaktu->toDateTimeString(), $pesertaTerkunci->fresh()->waktu_selesai->toDateTimeString());
-        Queue::assertPushed(ProsesPenilaianPeserta::class, fn ($job) => $job->pesertaId === $pesertaTerkunci->id);
+        $this->assertDatabaseHas('nilai', ['peserta_ujian_id' => $pesertaTerkunci->id]);
     }
 }

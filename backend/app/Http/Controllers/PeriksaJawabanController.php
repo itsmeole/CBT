@@ -6,6 +6,7 @@ use App\Models\BankSoal;
 use App\Models\JadwalUjian;
 use App\Models\PesertaUjian;
 use App\Services\OtorisasiCbtService;
+use App\Services\PengerjaanUjianService;
 use App\Services\PenilaianService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -33,6 +34,10 @@ class PeriksaJawabanController extends Controller
         if (! $this->boleh($request, $jadwal, $kelasId)) {
             return $this->error('FORBIDDEN', 'Anda tidak mengampu mapel atau kelas pada jadwal ini.', 403);
         }
+
+        $sesiIds = $jadwal->sesiRuang()->pluck('id')->all();
+        app(PengerjaanUjianService::class)->submitKedaluwarsa($sesiIds);
+        $this->penilaian->nilaiYangBelumDihitung($sesiIds);
 
         $query = PesertaUjian::query()
             ->with(['siswa.user', 'siswa.kelas', 'nilai'])
@@ -74,6 +79,10 @@ class PeriksaJawabanController extends Controller
 
         if (! $this->boleh($request, $jadwal, $peserta->siswa?->kelas_id)) {
             return $this->error('FORBIDDEN', 'Anda tidak mengampu mapel atau kelas peserta ini.', 403);
+        }
+
+        if ($peserta->status === 'selesai' && $peserta->nilai === null && $this->penilaian->nilaiSekarang($peserta->id)) {
+            $peserta->load(['nilai', 'jawaban']);
         }
 
         $soalIds = $jadwal->soal_snapshot

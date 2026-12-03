@@ -79,6 +79,7 @@ export function buatMenu(role: Role | null): MenuItem[] {
     { nama: 'Ringkasan', to: '/staf', ikon: 'dashboard', visible: true },
     { nama: 'Master Data', to: '/staf/master', ikon: 'users', visible: operatorAtauSuperadmin, anak: TAB_MASTER },
     { nama: 'Bank Soal', to: '/staf/bank-soal', ikon: 'book', visible: true },
+    { nama: 'Pratinjau Soal', to: '/staf/pratinjau', ikon: 'book', visible: true },
     {
       nama: 'Jadwal & Paket Ujian',
       to: '/staf/jadwal',

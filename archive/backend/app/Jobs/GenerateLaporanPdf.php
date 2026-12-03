@@ -8,6 +8,7 @@ use App\Models\LaporanPdf;
 use App\Models\PesertaUjian;
 use App\Models\SesiRuang;
 use App\Services\DokumenExcelService;
+use App\Services\PengerjaanUjianService;
 use App\Services\PenilaianService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -191,8 +192,12 @@ class GenerateLaporanPdf implements ShouldQueue
     private function rekapNilai(LaporanPdf $laporan): array
     {
         $jadwal = JadwalUjian::query()->with('mapel')->findOrFail($laporan->jadwal_ujian_id);
+        $penilaian = app(PenilaianService::class);
+        $sesiIds = $jadwal->sesiRuang()->pluck('id')->all();
+        app(PengerjaanUjianService::class)->submitKedaluwarsa($sesiIds);
+        $penilaian->nilaiYangBelumDihitung($sesiIds);
         $peserta = PesertaUjian::query()->with(['siswa.user', 'siswa.kelas', 'nilai'])
-            ->whereIn('sesi_ruang_id', $jadwal->sesiRuang()->select('id'))
+            ->whereIn('sesi_ruang_id', $sesiIds)
             ->orderBy('id')
             ->when($laporan->kelas_id, fn ($query) => $query->whereHas('siswa', fn ($siswa) => $siswa->where('kelas_id', $laporan->kelas_id)));
         if ($laporan->peminta?->role === 'guru') {
@@ -205,7 +210,6 @@ class GenerateLaporanPdf implements ShouldQueue
             $peserta->whereHas('siswa', fn ($siswa) => $siswa->whereIn('kelas_id', $kelasDiampu));
         }
         $data = [];
-        $penilaian = app(PenilaianService::class);
         $maksimal = null;
         foreach ($peserta->with('sesiRuang.jadwalUjian')->get() as $index => $item) {
             $nilai = $item->nilai;

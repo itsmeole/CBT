@@ -20,9 +20,12 @@ import type { PesertaStatus } from '@/stores/ujian'
 interface SesiOpsi {
   id: number
   ruang: string
-  jadwalId: number
-  jadwalLabel: string
+  /** Kunci kelompok serumpun dari server (tanggal + jam sama); semua ruang dan mapel pada jam itu satu pilihan. */
+  kelompok: string
+  tanggal: string | null
   sesiKe: number
+  jadwalNama: string[]
+  mapelNama: string[]
   ditugaskan: boolean
 }
 interface OpsiSesi {
@@ -33,6 +36,7 @@ interface PesanPeserta {
   user_id: number | null
   ruang?: string | null
   sesi_ke?: number | null
+  mapel?: string | null
 }
 
 const auth = useAuthStore()
@@ -42,13 +46,17 @@ const sesiOpsi = ref<SesiOpsi[]>([])
 const sesiId = ref<number | null>(null)
 /** `ruang`: satu ruang (realtime). `jadwal`: semua ruang pada satu jadwal (diperbarui berkala), untuk saling membantu antar pengawas. */
 const cakupan = ref<'ruang' | 'jadwal'>('ruang')
-/** Pilihan "Sesi" berbentuk `jadwalId:sesiKe`, atau `jadwalId:*` untuk semua sesi pada jadwal (hanya cakupan semua ruang). */
+/** Pilihan "Sesi" = kunci kelompok serumpun (satu pilihan untuk semua mapel dan ruang pada jam yang sama). */
 const pilihSesi = ref('')
 const filterKelas = ref('')
 const filterRuang = ref('')
 const filterTerbuka = ref(false)
 const ruangPeserta = ref<Record<number, string>>({})
 const sesiKePeserta = ref<Record<number, number | null>>({})
+const mapelPeserta = ref<Record<number, string>>({})
+/** Sesi serumpun (ruang dan jam sama, beda mapel) yang dipantau bersama pada cakupan satu ruang. */
+const sesiIdsRuang = ref<number[]>([])
+const banyakMapel = computed(() => new Set(Object.values(mapelPeserta.value).filter(Boolean)).size > 1)
 const infoSesi = ref<{ jadwal: string; mapel: string; ruang: string } | null>(null)
 const userIdPeserta = ref<Record<number, number | null>>({})
 const ambang = ref<number | null>(null)
@@ -69,49 +77,53 @@ const tampil = computed(() =>
     (p) =>
       (filterStatus.value === 'semua' || p.status === filterStatus.value) &&
       (!filterKelas.value || p.kelas === filterKelas.value) &&
-      (!filterRuang.value || ruangPeserta.value[p.id] === filterRuang.value) &&
-      (cakupan.value !== 'jadwal' || filterSesi.value === '' || sesiKePeserta.value[p.id] === filterSesi.value)
+      (!filterRuang.value || ruangPeserta.value[p.id] === filterRuang.value)
   )
 )
-const pilihanSesi = computed(() => {
-  const [j, n] = pilihSesi.value.split(':')
-  return { jadwalId: j ? Number(j) : null, sesiKe: n && n !== '*' ? Number(n) : null }
-})
-const jadwalId = computed(() => pilihanSesi.value.jadwalId)
-const filterSesi = computed<number | ''>(() => pilihanSesi.value.sesiKe ?? '')
-/** Gabungan jadwal dan nomor sesi (mis. "26 Nov 2026 UTS - Sesi 1"); ruang-ruangnya dipilih terpisah. */
-const grupSesi = computed(() => {
-  const peta = new Map<string, OpsiSesi & { jadwalId: number; ditugaskan: boolean }>()
+/** Ringkas daftar nama: semua bila pendek, selain itu "N mapel". */
+function ringkasNama(daftar: string[], satuan: string): string {
+  const gabung = daftar.join(', ')
+  return daftar.length > 3 || gabung.length > 60 ? `${daftar.length} ${satuan}` : gabung
+}
+
+/** Satu pilihan per kelompok serumpun (tanggal dan jam sama), apa pun mapel dan ruangnya. */
+const opsiSesi = computed(() => {
+  const peta = new Map<string, OpsiSesi & { ditugaskan: boolean; sesiKe: number; tanggal: string | null; jadwalNama: string[]; mapelNama: string[] }>()
   for (const s of sesiOpsi.value) {
-    const nilai = `${s.jadwalId}:${s.sesiKe}`
-    const ada = peta.get(nilai)
-    if (ada) ada.ditugaskan ||= s.ditugaskan
-    else peta.set(nilai, { nilai, label: '', jadwalId: s.jadwalId, ditugaskan: s.ditugaskan })
-  }
-  const labelJadwal = new Map(sesiOpsi.value.map((s) => [s.jadwalId, s.jadwalLabel]))
-  return [...peta.values()].map((g) => ({
-    ...g,
-    label: `${labelJadwal.get(g.jadwalId) ?? ''} - Sesi ${g.nilai.split(':')[1]}${g.ditugaskan ? ' - tugas Anda' : ''}`
-  }))
-})
-const opsiSesi = computed<OpsiSesi[]>(() => {
-  if (cakupan.value === 'ruang') return grupSesi.value
-  const hasil: OpsiSesi[] = []
-  const jadwalIds = [...new Set(grupSesi.value.map((g) => g.jadwalId))]
-  for (const id of jadwalIds) {
-    const grup = grupSesi.value.filter((g) => g.jadwalId === id)
-    if (grup.length > 1) {
-      const nama = sesiOpsi.value.find((s) => s.jadwalId === id)?.jadwalLabel ?? ''
-      hasil.push({ nilai: `${id}:*`, label: `${nama} - Semua sesi${grup.some((g) => g.ditugaskan) ? ' - tugas Anda' : ''}` })
+    const ada = peta.get(s.kelompok)
+    if (ada) {
+      ada.ditugaskan ||= s.ditugaskan
+      continue
     }
-    hasil.push(...grup)
+    peta.set(s.kelompok, { nilai: s.kelompok, label: '', ditugaskan: s.ditugaskan, sesiKe: s.sesiKe, tanggal: s.tanggal, jadwalNama: s.jadwalNama, mapelNama: s.mapelNama })
   }
-  return hasil
+  return [...peta.values()].map((g) => {
+    const nama = g.jadwalNama.length <= 1 ? (g.jadwalNama[0] ?? '') : g.jadwalNama.length === 2 ? g.jadwalNama.join(' + ') : `${g.jadwalNama.length} jadwal`
+    const mapel = g.mapelNama.length > 1 ? ` (${g.mapelNama.length} mapel)` : g.mapelNama.length === 1 ? ` - ${g.mapelNama[0]}` : ''
+    return {
+      nilai: g.nilai,
+      label: `${tanggalPendek(g.tanggal)} ${nama} - Sesi ${g.sesiKe}${mapel}${g.ditugaskan ? ' - tugas Anda' : ''}`.replace(/\s+/g, ' ').trim()
+    }
+  })
 })
-/** Ruang pada sesi terpilih (cakupan satu ruang). */
-const ruangSesiOpsi = computed(() =>
-  sesiOpsi.value.filter((s) => s.jadwalId === jadwalId.value && s.sesiKe === filterSesi.value)
-)
+/** Ruang pada kelompok terpilih, tanpa duplikat (ruang yang dipakai beberapa mapel muncul sekali). */
+const ruangSesiOpsi = computed(() => {
+  const dilihat = new Set<string>()
+  return sesiOpsi.value.filter((s) => {
+    if (s.kelompok !== pilihSesi.value || dilihat.has(s.ruang)) return false
+    dilihat.add(s.ruang)
+    return true
+  })
+})
+/** Sesi acuan kelompok terpilih untuk pantauan semua ruang. */
+const sesiAcuan = computed(() => sesiOpsi.value.find((s) => s.kelompok === pilihSesi.value) ?? null)
+const kelompokTerpilih = computed(() => sesiAcuan.value)
+/** Judul halaman: mapel pada kelompok terpilih (diringkas bila panjang) dan ruangnya. */
+const judulSesi = computed(() => {
+  const mapel = kelompokTerpilih.value?.mapelNama ?? []
+  const nama = mapel.length > 1 ? ringkasNama(mapel, 'mapel') : (infoSesi.value?.mapel ?? mapel[0] ?? '')
+  return infoSesi.value ? `${nama} - ${infoSesi.value.ruang}` : ''
+})
 const jumlahFilterAktif = computed(
   () => (cakupan.value === 'jadwal' ? 1 : 0) + (filterRuang.value ? 1 : 0) + (filterKelas.value ? 1 : 0) + (filterStatus.value !== 'semua' ? 1 : 0)
 )
@@ -124,19 +136,34 @@ async function muatDaftarSesi() {
     // Server hanya mengembalikan sesi yang boleh diawasi (guru: sesi yang ditugaskan).
     const res = await apiClient.get('/pengawasan/sesi')
     const opsi: SesiOpsi[] = (res.data.data ?? []).map(
-      (s: { id: number; jadwal_id: number; jadwal: string; mapel: string; ruang: string; tanggal: string | null; sesi_ke: number; ditugaskan?: boolean }) => ({
+      (s: {
+        id: number
+        jadwal_id: number
+        jadwal: string
+        mapel: string
+        ruang: string
+        tanggal: string | null
+        sesi_ke: number
+        ditugaskan?: boolean
+        kelompok?: string
+        kelompok_jadwal?: string[]
+        kelompok_mapel?: string[]
+      }) => ({
         id: s.id,
-        jadwalId: s.jadwal_id,
+        // Server mengelompokkan sesi serumpun; tanpa kunci kelompok, jadwal dan nomor sesi dipakai sebagai kunci.
+        kelompok: s.kelompok ?? `${s.jadwal_id}:${s.sesi_ke}`,
+        tanggal: s.tanggal,
         sesiKe: s.sesi_ke,
         ruang: s.ruang ?? 'Ruang',
         ditugaskan: !!s.ditugaskan,
-        jadwalLabel: `${tanggalPendek(s.tanggal)} ${s.jadwal} - ${s.mapel ?? ''}`.trim()
+        jadwalNama: s.kelompok_jadwal ?? (s.jadwal ? [s.jadwal] : []),
+        mapelNama: s.kelompok_mapel ?? (s.mapel ? [s.mapel] : [])
       })
     )
     sesiOpsi.value = opsi
     if (!sesiId.value && opsi.length > 0) {
       sesiId.value = opsi[0].id
-      pilihSesi.value = `${opsi[0].jadwalId}:${opsi[0].sesiKe}`
+      pilihSesi.value = opsi[0].kelompok
     }
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : 'Gagal memuat daftar sesi.'
@@ -155,16 +182,19 @@ async function muatAmbang() {
 
 async function muatMonitoring(tampilkanLoading = true) {
   const semuaRuang = cakupan.value === 'jadwal'
-  if (semuaRuang ? !jadwalId.value : !sesiId.value) return
+  const idAcuan = semuaRuang ? sesiAcuan.value?.id : sesiId.value
+  if (!idAcuan) return
   if (tampilkanLoading) loading.value = true
   try {
-    const res = await apiClient.get(semuaRuang ? `/pengawasan/jadwal/${jadwalId.value}/monitoring` : `/sesi-ruang/${sesiId.value}/monitoring`)
+    const res = await apiClient.get(semuaRuang ? `/pengawasan/sesi/${idAcuan}/monitoring-kelompok` : `/sesi-ruang/${idAcuan}/monitoring`)
     const data = res.data.data
     infoSesi.value = semuaRuang ? { jadwal: data.jadwal?.nama ?? '', mapel: data.jadwal?.mapel ?? '', ruang: 'Semua ruang' } : data.sesi
     const mentah: (PesertaMentah & PesanPeserta)[] = data.peserta ?? []
     userIdPeserta.value = Object.fromEntries(mentah.map((p) => [p.id, p.user_id]))
     ruangPeserta.value = Object.fromEntries(mentah.map((p) => [p.id, p.ruang ?? '']))
     sesiKePeserta.value = Object.fromEntries(mentah.map((p) => [p.id, p.sesi_ke ?? null]))
+    mapelPeserta.value = Object.fromEntries(mentah.map((p) => [p.id, p.mapel ?? '']))
+    if (!semuaRuang) sesiIdsRuang.value = (data.sesi?.sesi_ids as number[] | undefined) ?? []
     store.setPeserta(petakanPeserta(mentah, ambang.value))
     errorMessage.value = ''
   } catch (err) {
@@ -199,7 +229,7 @@ function aktifkanSuara() {
 }
 
 // ---------- Realtime + fallback polling (FR-FE-95) ----------
-let channelName: string | null = null
+let channelNames: string[] = []
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let detik = 0
 
@@ -208,14 +238,14 @@ function tangani(hasilAlert: boolean) {
 }
 
 function berhenti() {
-  if (channelName) {
+  for (const nama of channelNames) {
     try {
-      getEcho().leave(channelName)
+      getEcho().leave(nama)
     } catch {
       /* ignore */
     }
-    channelName = null
   }
+  channelNames = []
 }
 
 function berlangganan(id: number) {
@@ -223,8 +253,26 @@ function berlangganan(id: number) {
   store.setKoneksi('menyambung')
   try {
     const echo = getEcho()
-    channelName = `sesi.${id}`
-    const channel = echo.private(channelName)
+    const ids = sesiIdsRuang.value.length > 0 ? sesiIdsRuang.value : [id]
+    for (const sid of ids) {
+      const nama = `sesi.${sid}`
+      channelNames.push(nama)
+      pasangChannel(echo.private(nama))
+    }
+
+    const pusher = (echo.connector as unknown as { pusher?: { connection: { bind: (n: string, cb: (s: { current: string }) => void) => void } } }).pusher
+    pusher?.connection.bind('state_change', (s) => {
+      if (s.current === 'connecting') store.setKoneksi('menyambung')
+      else if (s.current !== 'connected') store.setKoneksi('terputus')
+    })
+  } catch {
+    store.setKoneksi('terputus')
+  }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function pasangChannel(channel: any) {
+  try {
     channel
       .listen('.PesertaStatusChanged', (e: { peserta_id: number; status: PesertaStatus }) =>
         tangani(store.terapkan({ jenis: 'status', pesertaId: e.peserta_id, status: e.status }))
@@ -252,12 +300,6 @@ function berlangganan(id: number) {
       void muatMonitoring(false)
     })
     channel.error(() => store.setKoneksi('terputus'))
-
-    const pusher = (echo.connector as unknown as { pusher?: { connection: { bind: (n: string, cb: (s: { current: string }) => void) => void } } }).pusher
-    pusher?.connection.bind('state_change', (s) => {
-      if (s.current === 'connecting') store.setKoneksi('menyambung')
-      else if (s.current !== 'connected') store.setKoneksi('terputus')
-    })
   } catch {
     store.setKoneksi('terputus')
   }
@@ -330,29 +372,28 @@ watch(sesiId, async (id) => {
 watch(pilihSesi, () => {
   filterRuang.value = ''
   if (cakupan.value !== 'ruang') return
-  if (!ruangSesiOpsi.value.some((s) => s.id === sesiId.value)) sesiId.value = ruangSesiOpsi.value[0]?.id ?? null
+  // Ruang yang tidak ada pada kelompok baru diganti ke ruang pertamanya.
+  const ruangSekarang = sesiOpsi.value.find((s) => s.id === sesiId.value)?.ruang
+  const cocok = ruangSesiOpsi.value.find((s) => s.ruang === ruangSekarang)
+  if (!cocok) sesiId.value = ruangSesiOpsi.value[0]?.id ?? null
+  else if (cocok.id !== sesiId.value) sesiId.value = cocok.id
 })
 
 watch(cakupan, async () => {
   filterKelas.value = ''
   filterRuang.value = ''
   if (cakupan.value === 'jadwal') {
-    // Mulai dari semua sesi pada jadwal terpilih (bila jadwal itu punya lebih dari satu sesi).
-    const semua = `${jadwalId.value}:*`
-    if (opsiSesi.value.some((o) => o.nilai === semua)) pilihSesi.value = semua
     berhenti()
     store.setKoneksi('terputus')
     await muatMonitoring()
-  } else {
-    if (pilihSesi.value.endsWith(':*')) pilihSesi.value = grupSesi.value.find((g) => g.jadwalId === jadwalId.value)?.nilai ?? pilihSesi.value
-    if (sesiId.value) {
-      await muatMonitoring()
-      berlangganan(sesiId.value)
-    }
+  } else if (sesiId.value) {
+    await muatMonitoring()
+    berlangganan(sesiId.value)
   }
 })
 
-watch(jadwalId, async () => {
+// Pantauan semua ruang mengikuti kelompok terpilih.
+watch(pilihSesi, async () => {
   if (cakupan.value !== 'jadwal') return
   filterKelas.value = ''
   await muatMonitoring()
@@ -385,7 +426,7 @@ onUnmounted(() => {
           <h1 class="text-2xl font-bold tracking-tight text-slate-900">Monitoring Pengawas</h1>
           <p class="text-sm text-slate-500">
             Status siswa realtime.
-            <span v-if="infoSesi">{{ infoSesi.mapel }} - {{ infoSesi.ruang }}</span>
+            <span v-if="infoSesi">{{ judulSesi }}</span>
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -497,7 +538,7 @@ onUnmounted(() => {
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
               <p class="truncate text-sm font-bold text-slate-900">{{ p.nama }}</p>
-              <p class="text-xs text-slate-500">{{ p.nis }} - {{ p.kelas }}<span v-if="cakupan === 'jadwal' && ruangPeserta[p.id]"> - {{ ruangPeserta[p.id] }}</span></p>
+              <p class="text-xs text-slate-500">{{ p.nis }} - {{ p.kelas }}<span v-if="cakupan === 'jadwal' && ruangPeserta[p.id]"> - {{ ruangPeserta[p.id] }}</span><span v-if="banyakMapel && mapelPeserta[p.id]"> - {{ mapelPeserta[p.id] }}</span></p>
             </div>
             <span class="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" :class="WARNA[p.status]">{{ LABEL_STATUS[p.status] }}</span>
           </div>

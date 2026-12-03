@@ -28,7 +28,7 @@ describe('Kontrol Sesi untuk guru pengawas', () => {
   beforeEach(() => {
     get.mockReset().mockImplementation((url: string) => {
       if (url === '/pengawasan/sesi') {
-        return Promise.resolve({ data: { data: [{ id: 7, jadwal: 'UTS', mapel: 'IPA', ruang: 'Lab 1', tanggal: '2026-11-10', sesi_ke: 1 }] } })
+        return Promise.resolve({ data: { data: [{ id: 6, jadwal: 'UTS', mapel: 'IPA', ruang: 'Lab 9', tanggal: '2026-11-10', sesi_ke: 1, ditugaskan: false }, { id: 7, jadwal: 'UTS', mapel: 'IPA', ruang: 'Lab 1', tanggal: '2026-11-10', sesi_ke: 1, ditugaskan: true }] } })
       }
       if (url === '/sesi-ruang/7/peserta') {
         return Promise.resolve({
@@ -61,6 +61,9 @@ describe('Kontrol Sesi untuk guru pengawas', () => {
 
     expect(get).toHaveBeenCalledWith('/pengawasan/sesi')
     expect(get).not.toHaveBeenCalledWith('/jadwal')
+    // Ruang lain di hari yang sama (bukan tugas guru) tidak dipilih dan tidak dimuat untuk presensi.
+    expect(get).not.toHaveBeenCalledWith('/sesi-ruang/6/peserta')
+    expect(wrapper.findAll('#select-sesi-ruang option').map((o) => o.text())).toEqual(['Lab 1'])
     const teks = wrapper.text()
     expect(teks).toContain('Ani')
     expect(teks).toContain('Budi')

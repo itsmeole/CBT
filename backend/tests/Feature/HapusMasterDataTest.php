@@ -112,4 +112,16 @@ class HapusMasterDataTest extends TestCase
         $this->assertDatabaseMissing('users', ['username' => 'budi']);
         $this->assertFalse((bool) $user->fresh()->aktif);
     }
+
+    public function test_pesan_validasi_berbahasa_indonesia_bukan_kunci_terjemahan(): void
+    {
+        $ta = TahunAjaran::create(['nama' => '2026/2027', 'semester' => 1, 'aktif' => true]);
+        $kelas = Kelas::create(['nama' => '7A', 'tingkat' => '7', 'tahun_ajaran_id' => $ta->id]);
+        $siswa = Siswa::create(['user_id' => User::factory()->role('siswa')->create()->id, 'nis' => '5', 'kelas_id' => $kelas->id]);
+
+        $respons = $this->actingAs($this->operator, 'sanctum')->putJson("/api/v1/siswa/{$siswa->id}", ['password' => '123'])->assertStatus(422);
+
+        $this->assertStringNotContainsString('validation.', $respons->getContent());
+        $this->assertStringContainsString('Password minimal 6 karakter', $respons->getContent());
+    }
 }

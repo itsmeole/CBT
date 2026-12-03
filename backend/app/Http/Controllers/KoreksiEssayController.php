@@ -10,6 +10,7 @@ use App\Models\JawabanSiswa;
 use App\Models\PesertaUjian;
 use App\Services\AuditLogService;
 use App\Services\OtorisasiCbtService;
+use App\Services\PengerjaanUjianService;
 use App\Services\PenilaianService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -49,6 +50,8 @@ class KoreksiEssayController extends Controller
         }
 
         $sesiIds = $jadwal->sesiRuang()->pluck('id');
+        app(PengerjaanUjianService::class)->submitKedaluwarsa($sesiIds->all());
+        $this->penilaian->nilaiYangBelumDihitung($sesiIds->all());
         $pesertaQuery = PesertaUjian::query()
             ->with(['siswa.user', 'siswa.kelas', 'jawaban' => fn ($query) => $query->whereIn('bank_soal_id', $essayIds)])
             ->whereIn('sesi_ruang_id', $sesiIds)

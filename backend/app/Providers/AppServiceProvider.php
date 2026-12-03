@@ -22,6 +22,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // Pesan validasi berbahasa Indonesia (lang/id), tidak bergantung pada APP_LOCALE di server.
+        app()->setLocale('id');
+        app()->setFallbackLocale('id');
+
         // FR-BE-02: maks 5 percobaan per menit per username + IP.
         RateLimiter::for('login', fn (Request $request) => Limit::perMinute(5)
             ->by(strtolower((string) $request->input('username')).'|'.$request->ip()));

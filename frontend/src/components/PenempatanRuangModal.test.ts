@@ -202,6 +202,17 @@ describe('PengawasSesiModal', () => {
     wrapper.unmount()
   })
 
+  it('menyampaikan pesan server (jumlah sesi mapel yang ikut) saat tersimpan dan menjelaskan berlaku untuk semua mapel di ruang', async () => {
+    post.mockResolvedValue({ data: { message: 'Pengawas berhasil diplot ke 3 sesi mapel di ruang ini.' } })
+    const wrapper = mount(PengawasSesiModal, { props: { sesi, judul: 'UTS IPA - IPA' } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Cukup diisi sekali')
+    await wrapper.findAll('button').find((b) => b.text().includes('Simpan Pengawas'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('saved')![0]).toEqual(['Pengawas berhasil diplot ke 3 sesi mapel di ruang ini.'])
+    wrapper.unmount()
+  })
+
   it('menampilkan bentrok pengawas dari server tanpa menutup modal', async () => {
     post.mockRejectedValue(new Error('Pengawas Bu Ani sudah bertugas di R2 (Matematika, 09:00-10:30) pada waktu yang bertabrakan.'))
     const wrapper = mount(PengawasSesiModal, { props: { sesi, judul: 'UTS IPA - IPA' } })

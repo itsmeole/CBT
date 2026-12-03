@@ -30,13 +30,37 @@ export function decodeEntitasMath(math: string): string {
   return math.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 }
 
+const HURUF_RTL = /[֐-ࣿיִ-﷿ﹰ-﻿]/
+
+/**
+ * Arah tulis tiap paragraf ditentukan sendiri-sendiri: `dir="auto"` pada pembungkus hanya melihat huruf pertama
+ * seluruh soal, sehingga baris Arab setelah kalimat Latin tetap rata kiri. Di sini setiap blok mendapat `dir="auto"`,
+ * dan paragraf bertulisan Arab/Ibrani yang dipisah `<br>` dipecah per baris agar tiap baris mengikuti hurufnya sendiri.
+ */
+export function terapkanArahTeks(html: string): string {
+  if (!HURUF_RTL.test(html)) return html
+
+  const pecahBaris = html.replace(/<p(\s[^>]*)?>([\s\S]*?)<\/p>/gi, (utuh, atribut: string | undefined, isi: string) => {
+    if (!/<br\s*\/?>/i.test(isi) || !HURUF_RTL.test(isi)) return utuh
+    const baris = isi
+      .split(/<br\s*\/?>/i)
+      .map((b) => `<span class="baris-bidi" dir="auto">${b.trim() === '' ? '&#8203;' : b}</span>`)
+      .join('')
+    return `<p${atribut ?? ''}>${baris}</p>`
+  })
+
+  return pecahBaris.replace(/<(p|div|li|h[1-6]|blockquote)(\s[^>]*)?>/gi, (utuh, tag: string, atribut: string | undefined) =>
+    /\sdir\s*=/i.test(atribut ?? '') ? utuh : `<${tag}${atribut ?? ''} dir="auto">`
+  )
+}
+
 /**
  * Render semua rumus math inline ($...$) dan display ($$...$$) di dalam string HTML/teks,
  * serta memastikan path media relatif (/storage/...) mengarah ke backend host.
  */
 export function renderMathInHtml(content: string): string {
   if (!content) return ''
-  let result = content
+  let result = terapkanArahTeks(content)
 
   // Normalisasi path relatif gambar/audio /storage/ ke backend host jika diperlukan
   const apiBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/api\/v1\/?$/, '')

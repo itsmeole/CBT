@@ -349,8 +349,8 @@ async function saveSoal() {
 
   try {
     if (isEditing.value && editId.value) {
-      await apiClient.put(`/bank-soal/${editId.value}`, data)
-      feedbackMessage.value = 'Soal berhasil diperbarui.'
+      const res = await apiClient.put(`/bank-soal/${editId.value}`, data)
+      feedbackMessage.value = res?.data?.message || 'Soal berhasil diperbarui.'
     } else {
       await apiClient.post('/bank-soal', data)
       feedbackMessage.value = 'Soal baru berhasil ditambahkan.'

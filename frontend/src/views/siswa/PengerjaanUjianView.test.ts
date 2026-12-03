@@ -17,7 +17,8 @@ vi.mock('@/api/client', async (importOriginal) => {
 vi.mock('vue-router', () => ({ useRouter: () => ({ replace }) }))
 
 import { ApiError } from '@/api/client'
-import { bersihkanSemua } from '@/lib/offlineQueue'
+import { useUjianStore } from '@/stores/ujian'
+import { ambilJawaban, antrekanJawaban, bersihkanSemua } from '@/lib/offlineQueue'
 import PengerjaanUjianView from './PengerjaanUjianView.vue'
 
 function responsGet(url: string) {
@@ -38,6 +39,8 @@ function responsGet(url: string) {
   }
   return Promise.reject(new Error(`URL tak terduga: ${url}`))
 }
+
+const jumlahSubmit = () => post.mock.calls.filter(([url]) => url === '/ujian/submit').length
 
 function setVisibility(state: 'hidden' | 'visible') {
   Object.defineProperty(document, 'visibilityState', { value: state, configurable: true })
@@ -61,6 +64,7 @@ describe('PengerjaanUjianView', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     setVisibility('visible')
   })
 
@@ -68,6 +72,55 @@ describe('PengerjaanUjianView', () => {
     const wrapper = await pasang()
     expect(wrapper.text()).toContain('2+2?')
     expect(wrapper.text()).toContain('empat')
+    wrapper.unmount()
+  })
+
+  it('sisa waktu ujian sebelumnya tidak menyerahkan ujian baru yang statusnya belum termuat', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    // Ujian sesi pertama sudah berakhir; aplikasi tidak dimuat ulang sebelum masuk ujian berikutnya.
+    useUjianStore().terapkanStateServer({ status: 'mengerjakan', waktuSelesaiMs: Date.now() - 60_000 })
+    get.mockImplementation((url: string) => (url === '/ujian/state' ? new Promise(() => {}) : responsGet(url)))
+
+    const wrapper = mount(PengerjaanUjianView, { global: { plugins: [pinia] } })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flushPromises()
+
+    expect(jumlahSubmit()).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('jam perangkat yang kecepatan tidak mengakhiri ujian ketika server menyatakan waktu masih ada', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    const serverSekarang = Date.now() - 7_200_000
+    let waktuGagal = true
+    get.mockImplementation((url: string) => {
+      // GET /time pertama gagal, sehingga jam perangkat (2 jam lebih cepat) sempat dipakai apa adanya.
+      if (url === '/time') {
+        if (waktuGagal) {
+          waktuGagal = false
+          return Promise.reject(new ApiError('NETWORK_ERROR', 'Tidak ada koneksi', null))
+        }
+        return Promise.resolve({ data: { time: serverSekarang } })
+      }
+      return url === '/ujian/state'
+        ? Promise.resolve({ data: { data: { peserta_id: 5, status: 'mengerjakan', waktu_selesai_ms: serverSekarang + 3_600_000, jawaban_tersimpan: {} } } })
+        : responsGet(url)
+    })
+    post.mockImplementation((url: string) =>
+      url === '/ujian/submit' ? Promise.reject(new ApiError('WAKTU_BELUM_HABIS', 'Waktu ujian masih tersisa.', 409)) : Promise.resolve({ data: {} })
+    )
+
+    const wrapper = await pasang()
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushPromises()
+
+    expect(post).toHaveBeenCalledWith('/ujian/submit', { alasan: 'waktu_habis', peserta_id: 5 })
+    expect(post.mock.calls.filter(([url]) => url === '/ujian/submit')).toHaveLength(1)
+    expect(replace).not.toHaveBeenCalledWith({ name: 'siswa-selesai' })
+    expect(wrapper.text()).toContain('2+2?')
+    expect(wrapper.text()).toMatch(/0(0:59|1:00):\d{2}/)
     wrapper.unmount()
   })
 
@@ -95,6 +148,90 @@ describe('PengerjaanUjianView', () => {
     await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(2), { timeout: 2000 })
     await vi.waitFor(() => expect(wrapper.text()).toContain('Tersimpan'))
     expect(put.mock.calls[1][1].items[0]).toMatchObject({ soal_id: 11, jawaban: 'a1' })
+    wrapper.unmount()
+  })
+
+  it('tidak menyerahkan ujian selama jawaban gagal terkirim, sehingga jawaban tidak hilang', async () => {
+    put.mockRejectedValue(new ApiError('SERVER_ERROR', 'Server sibuk', 500))
+    const wrapper = await pasang()
+    await wrapper.findAll('div.cursor-pointer')[1].trigger('click')
+    await vi.waitFor(() => expect(put).toHaveBeenCalled(), { timeout: 2000 })
+
+    const kumpulkan = () => (wrapper.vm as unknown as { submitExam: () => Promise<void> }).submitExam()
+    await kumpulkan()
+    expect(jumlahSubmit()).toBe(0)
+    expect(wrapper.text()).toContain('belum terkirim')
+
+    put.mockResolvedValue({ data: { status: 'saved' } })
+    await kumpulkan()
+    expect(put.mock.calls.at(-1)?.[1].items[0]).toMatchObject({ soal_id: 11, jawaban: 'a2' })
+    expect(jumlahSubmit()).toBe(1)
+    wrapper.unmount()
+  })
+
+  it('submit menunggu autosave yang sedang berjalan lalu mengirim jawaban yang menyusul', async () => {
+    let selesaikan: (v: unknown) => void = () => {}
+    put.mockImplementationOnce(() => new Promise((resolve) => (selesaikan = resolve)))
+    const wrapper = await pasang()
+    await wrapper.findAll('div.cursor-pointer')[0].trigger('click')
+    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1), { timeout: 2000 })
+    await wrapper.findAll('div.cursor-pointer')[1].trigger('click')
+
+    const kumpul = (wrapper.vm as unknown as { submitExam: () => Promise<void> }).submitExam()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(jumlahSubmit()).toBe(0)
+
+    selesaikan({ data: { status: 'saved' } })
+    await kumpul
+    expect(put.mock.calls[1][1].items[0]).toMatchObject({ soal_id: 11, jawaban: 'a2' })
+    expect(jumlahSubmit()).toBe(1)
+    wrapper.unmount()
+  })
+
+  it('jawaban yang belum terkirim tetap tampil dan dikirim setelah halaman dimuat ulang', async () => {
+    await antrekanJawaban({ soalId: '11', jawaban: 'a2', clientSeq: 9, waktuMs: 1 })
+    const wrapper = await pasang()
+    expect(wrapper.text()).toContain('No. 1')
+    expect(wrapper.find('[role="progressbar"]').attributes('aria-valuenow')).toBe('1')
+    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1), { timeout: 2000 })
+    expect(put.mock.calls[0][1].items[0]).toMatchObject({ soal_id: 11, jawaban: 'a2', client_seq: 9 })
+    wrapper.unmount()
+  })
+
+  it('antrean milik peserta lain pada perangkat yang sama tidak ikut dikirim', async () => {
+    get.mockImplementation((url: string) =>
+      url === '/ujian/state'
+        ? Promise.resolve({ data: { data: { peserta_id: 7, status: 'mengerjakan', waktu_selesai_ms: Date.now() + 3_600_000, jawaban_tersimpan: {} } } })
+        : responsGet(url)
+    )
+    await antrekanJawaban({ soalId: '99', jawaban: 'x', clientSeq: 1, waktuMs: 1, pesertaId: 3 })
+    const wrapper = await pasang()
+    await wrapper.findAll('div.cursor-pointer')[1].trigger('click')
+    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1), { timeout: 2000 })
+    expect(put.mock.calls[0][1].items.map((i: { soal_id: number }) => i.soal_id)).toEqual([11])
+    await vi.waitFor(async () => expect((await ambilJawaban()).map((a) => a.soalId)).toEqual(['99']))
+    wrapper.unmount()
+  })
+
+  it('jawaban tidak dibuang saat sesi login terputus', async () => {
+    put.mockRejectedValue(new ApiError('UNAUTHENTICATED', 'Silakan login terlebih dahulu.', 401))
+    const wrapper = await pasang()
+    await wrapper.findAll('div.cursor-pointer')[1].trigger('click')
+    await vi.waitFor(() => expect(put).toHaveBeenCalled(), { timeout: 2000 })
+    await flushPromises()
+    expect(await ambilJawaban()).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('jawaban yang ditolak server tidak dibuang dan tidak diaku tersimpan', async () => {
+    put.mockRejectedValue(new ApiError('VALIDATION_ERROR', 'Jawaban memuat soal yang tidak termasuk dalam ujian Anda.', 422))
+    const wrapper = await pasang()
+    await wrapper.findAll('div.cursor-pointer')[1].trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Belum tersimpan'), { timeout: 2000 })
+    await (wrapper.vm as unknown as { submitExam: () => Promise<void> }).submitExam()
+
+    expect(jumlahSubmit()).toBe(0)
+    expect(await ambilJawaban()).toHaveLength(1)
     wrapper.unmount()
   })
 

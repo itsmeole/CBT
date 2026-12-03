@@ -45,6 +45,8 @@ export const useAuthStore = defineStore('auth', () => {
   async function logout(): Promise<void> {
     try {
       await apiClient.post('/auth/logout')
+    } catch {
+      /* token sudah dicabut server (mis. reset login) atau jaringan putus: sesi lokal tetap dibersihkan */
     } finally {
       clear()
     }
@@ -61,7 +63,16 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   // Jika server menjawab 401 di mana pun, sesi lokal langsung dibersihkan.
-  setUnauthenticatedHandler(clear)
+  setUnauthenticatedHandler(() => {
+    const adaSesi = user.value !== null
+    clear()
+    // Token dicabut (mis. operator mereset login): arahkan ke halaman login, jangan biarkan layar buntu.
+    if (adaSesi) {
+      void import('@/router').then(({ router }) => {
+        if (router.currentRoute.value.name !== 'login') void router.replace({ name: 'login' })
+      })
+    }
+  })
 
   return { user, initialized, isAuthenticated, role, fetchMe, login, logout, setUser, clear }
 })

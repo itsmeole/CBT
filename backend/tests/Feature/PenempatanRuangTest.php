@@ -286,6 +286,14 @@ class PenempatanRuangTest extends TestCase
             ->assertStatus(422)->assertJsonPath('error.code', 'IN_USE');
         $this->assertNotNull(JadwalUjian::find($this->jadwal->id));
         $this->assertSame(1, PesertaUjian::count());
+
+        $this->actingAs($this->operator, 'sanctum')->getJson("/api/v1/jadwal/{$this->jadwal->id}/dampak-hapus")
+            ->assertOk()->assertJsonPath('data.sudah_berjalan', true)->assertJsonPath('data.peserta', 1);
+
+        $this->actingAs($this->operator, 'sanctum')->deleteJson("/api/v1/jadwal/{$this->jadwal->id}?paksa=1")->assertOk();
+        $this->assertSame(0, PesertaUjian::count());
+        $this->assertSame(0, SesiRuang::count());
+        $this->assertNull(JadwalUjian::withTrashed()->find($this->jadwal->id));
     }
 
     public function test_room_and_student_schedule_conflicts_on_the_same_day_are_rejected(): void

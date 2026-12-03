@@ -38,6 +38,7 @@ async function checkState() {
     const res = await apiClient.get('/ujian/state')
     const state = res.data.data ?? {}
     examState.value = state
+    errorMessage.value = ''
     const status = state.status
 
     if (state.waktu_selesai_ms) {
@@ -53,6 +54,10 @@ async function checkState() {
     } else if (status === 'selesai') {
       if (pollInterval) clearInterval(pollInterval)
       router.replace({ name: 'siswa-selesai' })
+    } else if (status === 'belum_login') {
+      // Tidak ada lagi ujian yang ditunggu (mis. sesinya sudah berakhir): kembali memilih ujian.
+      if (pollInterval) clearInterval(pollInterval)
+      router.replace({ name: 'siswa-beranda' })
     }
   } catch (err: any) {
     errorMessage.value = err.message || 'Gagal memeriksa status ujian.'

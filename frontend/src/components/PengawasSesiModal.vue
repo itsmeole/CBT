@@ -12,7 +12,7 @@ const props = defineProps<{
   sesi: { id: number; ruang: string; sesi_ke: number; jam_mulai: string; jam_akhir: string; pengawas_ids: number[] }
   judul: string
 }>()
-const emit = defineEmits<{ (e: 'close'): void; (e: 'saved'): void }>()
+const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', pesan?: string): void }>()
 
 interface GuruItem {
   id: number
@@ -48,8 +48,8 @@ async function simpan() {
   menyimpan.value = true
   pesanError.value = ''
   try {
-    await apiClient.post(`/sesi-ruang/${props.sesi.id}/pengawas`, { guru_ids: dipilih.value })
-    emit('saved')
+    const res = await apiClient.post(`/sesi-ruang/${props.sesi.id}/pengawas`, { guru_ids: dipilih.value })
+    emit('saved', res.data?.message)
   } catch (err) {
     pesanError.value = err instanceof Error ? err.message : 'Gagal menyimpan pengawas.'
   } finally {
@@ -80,6 +80,7 @@ onMounted(muat)
           <p v-if="tersaring.length === 0" class="p-2 text-xs italic text-slate-400">Tidak ada guru yang cocok.</p>
         </div>
         <p class="text-xs text-slate-500">{{ dipilih.length }} pengawas dipilih. Satu guru tidak bisa mengawas dua ruang pada jam yang bertabrakan.</p>
+        <p class="rounded-lg bg-brand-50 px-3 py-2 text-xs text-slate-600">Cukup diisi sekali: berlaku untuk semua mapel yang diujikan di ruang dan jam yang sama.</p>
       </div>
 
       <div class="flex justify-end gap-2 border-t border-slate-200 p-4">

@@ -13,7 +13,6 @@ use App\Models\PesertaUjian;
 use App\Models\SesiRuang;
 use App\Models\Siswa;
 use App\Models\TahunAjaran;
-use App\Models\TokenUjian;
 use App\Services\OtorisasiCbtService;
 use App\Services\TokenUjianService;
 use Illuminate\Http\JsonResponse;
@@ -52,7 +51,7 @@ class JadwalController extends Controller
     public function getPaketSoal(Request $request): JsonResponse
     {
         $user = $request->user();
-        $query = PaketSoal::with(['mapel', 'guru.user', 'items.bankSoal']);
+        $query = PaketSoal::with(['mapel', 'guru.user', 'items.bankSoal'])->withCount('jadwalUjian');
 
         if ($user->role === 'guru') {
             $mapelIds = GuruMapel::where('guru_id', $user->guru?->id)->pluck('mapel_id')->unique();
@@ -131,6 +130,57 @@ class JadwalController extends Controller
         });
     }
 
+    /**
+     * Ubah nama, deskripsi, dan butir soal sebuah paket (mapel tetap). Hanya selama paket belum dipakai di jadwal.
+     */
+    public function updatePaketSoal(Request $request, int $id): JsonResponse
+    {
+        $user = $request->user();
+        $paket = PaketSoal::findOrFail($id);
+
+        if ($user->role === 'guru'
+            && ((int) $paket->guru_id !== (int) $user->guru?->id
+                || ! $this->otorisasi->bolehKelolaMapel($user, (int) $paket->mapel_id))) {
+            return response()->json(['error' => ['code' => 'FORBIDDEN', 'message' => 'Anda tidak memiliki akses ke paket soal ini.']], 403);
+        }
+
+        if ($paket->jadwalUjian()->exists()) {
+            return response()->json(['error' => ['code' => 'IN_USE', 'message' => 'Paket soal sudah digunakan di jadwal ujian dan tidak dapat diubah.']], 422);
+        }
+
+        $validated = $request->validate([
+            'nama' => 'required|string|max:100',
+            'deskripsi' => 'nullable|string',
+            'soal_ids' => 'required|array|min:1',
+            'soal_ids.*' => 'required|distinct|exists:bank_soal,id',
+        ]);
+
+        $soalQuery = BankSoal::query()->whereIn('id', $validated['soal_ids']);
+        if ($user->role === 'guru') {
+            $soalQuery->where('guru_id', $user->guru?->id ?? 0);
+        }
+        if ((clone $soalQuery)->count() !== count($validated['soal_ids'])) {
+            return response()->json(['error' => ['code' => 'FORBIDDEN', 'message' => 'Paket hanya dapat menggunakan soal milik Anda.']], 403);
+        }
+        $soalMapelIds = $soalQuery->pluck('mapel_id')->unique();
+        if ($soalMapelIds->count() !== 1 || (int) $soalMapelIds->first() !== (int) $paket->mapel_id) {
+            return response()->json(['error' => ['code' => 'VALIDATION_ERROR', 'message' => 'Semua soal dalam paket harus berasal dari mapel paket ini.']], 422);
+        }
+
+        DB::transaction(function () use ($paket, $validated): void {
+            $paket->update(['nama' => $validated['nama'], 'deskripsi' => $validated['deskripsi'] ?? null]);
+            PaketSoalItem::where('paket_soal_id', $paket->id)->delete();
+            foreach ($validated['soal_ids'] as $idx => $soalId) {
+                PaketSoalItem::create(['paket_soal_id' => $paket->id, 'bank_soal_id' => $soalId, 'urutan' => $idx + 1]);
+            }
+        });
+
+        return response()->json([
+            'data' => $paket->fresh()->load(['items.bankSoal', 'mapel']),
+            'message' => 'Paket soal berhasil diperbarui.',
+        ]);
+    }
+
     public function destroyPaketSoal(Request $request, int $id): JsonResponse
     {
         $paket = PaketSoal::findOrFail($id);
@@ -167,7 +217,10 @@ class JadwalController extends Controller
 
         $user = $request->user();
         if ($user->role === 'guru') {
-            $query->whereIn('mapel_id', GuruMapel::where('guru_id', $user->guru?->id ?? 0)->select('mapel_id'));
+            // Guru melihat jadwal mapel yang diampunya serta jadwal pada hari ia bertugas mengawasi (hanya lihat).
+            $query->where(fn ($q) => $q
+                ->whereIn('mapel_id', GuruMapel::where('guru_id', $user->guru?->id ?? 0)->select('mapel_id'))
+                ->orWhereIn('tanggal', $this->otorisasi->tanggalTugasGuru($user)));
         }
 
         return response()->json(['data' => $query->get()]);
@@ -214,7 +267,7 @@ class JadwalController extends Controller
             'nama' => 'required|string|max:100',
             'tanggal' => 'required|date',
             'durasi_menit' => 'required|integer|min:1',
-            'butir' => 'required|array|min:2|max:12',
+            'butir' => 'required|array|min:2|max:40',
             'butir.*.mapel_id' => 'required|exists:mapel,id',
             'butir.*.paket_soal_id' => 'required|exists:paket_soal,id',
         ]);
@@ -318,12 +371,16 @@ class JadwalController extends Controller
             ]);
 
             // Buat token otomatis
-            TokenUjian::create([
-                'sesi_ruang_id' => $sesi->id,
-                'kode' => $this->generateUniqueToken(),
-                'aktif' => true,
-                'dibuat_oleh' => $request->user()->id,
-            ]);
+            app(TokenUjianService::class)->buat($sesi->load('jadwalUjian'), $request->user());
+
+            // Pengawas ruang ini mengikuti sesi serumpun yang sudah ada, sehingga tidak perlu diisi ulang per mapel.
+            $guruIds = PengawasSesi::query()
+                ->whereIn('sesi_ruang_id', app(TokenUjianService::class)->sesiSerumpun($sesi)->pluck('id')->reject(fn ($id) => $id === $sesi->id))
+                ->pluck('guru_id')
+                ->unique();
+            foreach ($guruIds as $guruId) {
+                PengawasSesi::create(['sesi_ruang_id' => $sesi->id, 'guru_id' => $guruId]);
+            }
 
             // Petakan siswa ke peserta_ujian jika diberikan
             if (! empty($validated['siswa_ids'])) {
@@ -350,12 +407,15 @@ class JadwalController extends Controller
         ]);
 
         $sesi = SesiRuang::with('jadwalUjian')->findOrFail($sesiRuangId);
+        // Mapel/tingkat yang diujikan bersamaan di ruang yang sama (tanggal dan jam sama) memakai pengawas yang sama,
+        // sehingga pengawas cukup diisi sekali untuk semuanya.
+        $serumpunIds = app(TokenUjianService::class)->sesiSerumpun($sesi)->pluck('id')->push($sesi->id)->unique()->values();
 
         // Seorang guru tidak boleh mengawas dua ruang pada tanggal dan jam yang bertabrakan.
         $bentrok = PengawasSesi::query()
             ->with(['guru.user:id,name', 'sesiRuang.ruang', 'sesiRuang.jadwalUjian.mapel'])
             ->whereIn('guru_id', $validated['guru_ids'])
-            ->where('sesi_ruang_id', '!=', $sesi->id)
+            ->whereNotIn('sesi_ruang_id', $serumpunIds)
             ->whereHas('sesiRuang', fn ($lain) => $lain
                 ->whereHas('jadwalUjian', fn ($j) => $j->whereDate('tanggal', $sesi->jadwalUjian->tanggal))
                 ->where('jam_mulai', '<', $sesi->jam_akhir)
@@ -371,42 +431,35 @@ class JadwalController extends Controller
             ]], 422);
         }
 
-        PengawasSesi::where('sesi_ruang_id', $sesi->id)->delete();
-        foreach ($validated['guru_ids'] as $guruId) {
-            PengawasSesi::create([
-                'sesi_ruang_id' => $sesi->id,
-                'guru_id' => $guruId,
-            ]);
-        }
+        DB::transaction(function () use ($serumpunIds, $validated): void {
+            PengawasSesi::whereIn('sesi_ruang_id', $serumpunIds)->delete();
+            foreach ($serumpunIds as $id) {
+                foreach (array_unique($validated['guru_ids']) as $guruId) {
+                    PengawasSesi::create(['sesi_ruang_id' => $id, 'guru_id' => $guruId]);
+                }
+            }
+        });
 
-        return response()->json(['message' => 'Pengawas berhasil diplot ke sesi ini.']);
+        $jumlah = $serumpunIds->count();
+
+        return response()->json([
+            'message' => $jumlah > 1
+                ? "Pengawas berhasil diplot ke {$jumlah} sesi mapel di ruang ini."
+                : 'Pengawas berhasil diplot ke sesi ini.',
+            'data' => ['jumlah_sesi' => $jumlah],
+        ]);
     }
 
     public function generateToken(Request $request, int $sesiRuangId): JsonResponse
     {
         $sesi = SesiRuang::findOrFail($sesiRuangId);
 
-        // Nonaktifkan token lama
-        TokenUjian::where('sesi_ruang_id', $sesi->id)->update(['aktif' => false]);
-
-        $token = TokenUjian::create([
-            'sesi_ruang_id' => $sesi->id,
-            'kode' => $this->generateUniqueToken(),
-            'aktif' => true,
-            'dibuat_oleh' => $request->user()->id,
-        ]);
+        // Token lama dinonaktifkan di semua sesi serumpun (ruang, tanggal, dan jam sama); kode barunya dipakai bersama.
+        $token = app(TokenUjianService::class)->buatBaru($sesi->load('jadwalUjian'), $request->user());
 
         return response()->json([
             'data' => $token,
             'message' => 'Token ujian baru berhasil digenerate.',
         ]);
-    }
-
-    /**
-     * Generate 6 karakter huruf kapital tanpa karakter ambigu (0, O, 1, I).
-     */
-    private function generateUniqueToken(): string
-    {
-        return app(TokenUjianService::class)->kodeUnik();
     }
 }

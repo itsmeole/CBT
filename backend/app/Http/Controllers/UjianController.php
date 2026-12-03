@@ -7,7 +7,6 @@ use App\Events\PesertaStatusChanged;
 use App\Events\PesertaSubmitted;
 use App\Events\WaktuHabis;
 use App\Http\Requests\AutosaveJawabanRequest;
-use App\Jobs\ProsesPenilaianPeserta;
 use App\Models\BankSoal;
 use App\Models\JawabanSiswa;
 use App\Models\PesertaUjian;
@@ -105,14 +104,23 @@ class UjianController extends Controller
         ]);
 
         $tokenInput = strtoupper(trim($validated['token']));
-        $token = TokenUjian::with('sesiRuang.jadwalUjian')->where('kode', $tokenInput)->where('aktif', true)->first();
+        // Satu kode dapat dipakai bersama oleh beberapa sesi serumpun (satu ruang, jam sama, beda mapel/tingkat).
+        $daftarToken = TokenUjian::with('sesiRuang.jadwalUjian')->where('kode', $tokenInput)->where('aktif', true)->get();
 
-        if (! $token) {
+        if ($daftarToken->isEmpty()) {
             return response()->json(['error' => ['code' => 'TOKEN_INVALID', 'message' => 'Token ujian tidak valid atau sudah kadaluarsa.']], 422);
         }
 
-        if (! empty($validated['sesi_ruang_id']) && $token->sesi_ruang_id != $validated['sesi_ruang_id']) {
-            return response()->json(['error' => ['code' => 'TOKEN_MISMATCH', 'message' => 'Token tidak sesuai dengan mata pelajaran yang dipilih.']], 422);
+        if (! empty($validated['sesi_ruang_id'])) {
+            $token = $daftarToken->firstWhere('sesi_ruang_id', (int) $validated['sesi_ruang_id']);
+            if (! $token) {
+                return response()->json(['error' => ['code' => 'TOKEN_MISMATCH', 'message' => 'Token tidak sesuai dengan mata pelajaran yang dipilih.']], 422);
+            }
+        } else {
+            $sesiSiswa = PesertaUjian::where('siswa_id', $request->user()->siswa?->id ?? 0)
+                ->whereIn('sesi_ruang_id', $daftarToken->pluck('sesi_ruang_id'))
+                ->pluck('sesi_ruang_id');
+            $token = $daftarToken->first(fn (TokenUjian $t): bool => $sesiSiswa->contains($t->sesi_ruang_id)) ?? $daftarToken->first();
         }
 
         $sesi = $token->sesiRuang;
@@ -145,10 +153,19 @@ class UjianController extends Controller
             return response()->json(['error' => ['code' => 'FORBIDDEN', 'message' => 'Anda tidak terdaftar sebagai peserta pada sesi ini.']], 403);
         }
 
-        $pesertaAktifLain = PesertaUjian::where('siswa_id', $siswa->id)
+        // Ujian lama yang waktunya habis ditutup dulu; peserta yang masih "menunggu" pada sesi yang sudah berakhir
+        // (tidak pernah dimulai) tidak boleh menghalangi ujian berikutnya.
+        $layanan = app(PengerjaanUjianService::class);
+        $layanan->submitKedaluwarsa(
+            PesertaUjian::where('siswa_id', $siswa->id)->where('id', '!=', $peserta->id)->pluck('sesi_ruang_id')->all()
+        );
+        $pesertaAktifLain = PesertaUjian::with('sesiRuang.jadwalUjian')
+            ->where('siswa_id', $siswa->id)
             ->where('id', '!=', $peserta->id)
             ->whereIn('status', ['menunggu', 'mengerjakan', 'terkunci'])
-            ->exists();
+            ->get()
+            ->contains(fn (PesertaUjian $lain): bool => ! $lain->sesiRuang || ! $lain->sesiRuang->jadwalUjian
+                || ! $layanan->sesiBerakhir($lain->sesiRuang, $lain->sesiRuang->jadwalUjian));
         if ($pesertaAktifLain) {
             return response()->json(['error' => ['code' => 'ACCOUNT_IN_USE', 'message' => 'Akun sedang mengikuti ujian lain. Selesaikan ujian aktif terlebih dahulu.']], 409);
         }
@@ -194,11 +211,7 @@ class UjianController extends Controller
 
         app(PengerjaanUjianService::class)->submitKedaluwarsaBerkala();
 
-        $peserta = PesertaUjian::with(['sesiRuang.jadwalUjian.mapel', 'sesiRuang.ruang'])
-            ->where('siswa_id', $siswa->id)
-            ->whereIn('status', ['menunggu', 'mengerjakan', 'terkunci'])
-            ->latest('id')
-            ->first();
+        $peserta = $this->pesertaSaatIni($siswa->id);
 
         if (! $peserta) {
             // Cek apakah ada yang baru saja selesai
@@ -250,11 +263,41 @@ class UjianController extends Controller
                 'waktu_mulai' => $peserta->waktu_mulai?->toIso8601String(),
                 'waktu_selesai' => $peserta->waktu_selesai?->toIso8601String(),
                 'waktu_selesai_ms' => $peserta->waktu_selesai ? $peserta->waktu_selesai->timestamp * 1000 : null,
+                'waktu_server_ms' => Carbon::now()->getTimestampMs(),
                 'sisa_detik' => $sisaDetik,
                 'jumlah_soal' => is_array($peserta->urutan_soal) ? count($peserta->urutan_soal) : 0,
                 'jawaban_tersimpan' => $jawabanMap,
+                'last_client_seq' => (int) $peserta->last_client_seq,
             ],
         ]);
+    }
+
+    /**
+     * Ujian yang sedang dihadapi siswa. Urutan pilih: yang sedang berjalan, lalu ruang tunggu pada sesi yang belum
+     * berakhir, lalu ujian yang waktunya habis tetapi belum ditutup. Ruang tunggu dari sesi yang sudah berakhir
+     * (tidak pernah dimulai) diabaikan agar tidak menutupi ujian lain, kapan pun baris pesertanya dibuat.
+     */
+    private function pesertaSaatIni(int $siswaId, array $statuses = ['menunggu', 'mengerjakan', 'terkunci']): ?PesertaUjian
+    {
+        $layanan = app(PengerjaanUjianService::class);
+        $peringkat = function (PesertaUjian $p) use ($layanan): ?int {
+            if ($p->status !== 'menunggu') {
+                return $p->waktu_selesai && $p->waktu_selesai->isPast() ? 2 : 0;
+            }
+            $sesi = $p->sesiRuang;
+
+            return $sesi?->jadwalUjian && ! $layanan->sesiBerakhir($sesi, $sesi->jadwalUjian) ? 1 : null;
+        };
+
+        return PesertaUjian::with(['sesiRuang.jadwalUjian.mapel', 'sesiRuang.ruang'])
+            ->where('siswa_id', $siswaId)
+            ->whereIn('status', $statuses)
+            ->latest('updated_at')
+            ->latest('id')
+            ->get()
+            ->filter(fn (PesertaUjian $p): bool => $peringkat($p) !== null)
+            ->sortBy(fn (PesertaUjian $p): int => $peringkat($p))
+            ->first();
     }
 
     /**
@@ -264,10 +307,7 @@ class UjianController extends Controller
     public function getSoal(Request $request): JsonResponse
     {
         $siswa = $request->user()->siswa;
-        $peserta = PesertaUjian::where('siswa_id', $siswa?->id)
-            ->where('status', 'mengerjakan')
-            ->latest('id')
-            ->first();
+        $peserta = $this->pesertaSaatIni((int) $siswa?->id, ['mengerjakan']);
 
         if (! $peserta) {
             return response()->json(['error' => ['code' => 'NOT_STARTED', 'message' => 'Ujian belum dimulai atau Anda sedang tidak dalam status mengerjakan.']], 403);
@@ -360,7 +400,7 @@ class UjianController extends Controller
     public function autosave(AutosaveJawabanRequest $request): JsonResponse
     {
         $siswa = $request->user()->siswa;
-        $peserta = PesertaUjian::where('siswa_id', $siswa?->id)->latest('id')->first();
+        $peserta = $this->pesertaUjianBerjalan((int) $siswa?->id);
 
         if (! $peserta) {
             return response()->json(['error' => ['code' => 'NOT_FOUND', 'message' => 'Peserta tidak ditemukan.']], 404);
@@ -411,10 +451,6 @@ class UjianController extends Controller
             foreach ($validated['items'] as $item) {
                 $clientSeq = (int) $item['client_seq'];
 
-                if ($clientSeq < $peserta->last_client_seq) {
-                    continue;
-                }
-
                 // Abaikan jika client_seq lebih kecil dari yang sudah tersimpan (data basi)
                 $existing = JawabanSiswa::where('peserta_ujian_id', $peserta->id)
                     ->where('bank_soal_id', $item['soal_id'])
@@ -443,7 +479,7 @@ class UjianController extends Controller
         });
 
         if ($timeUp) {
-            ProsesPenilaianPeserta::dispatch($peserta->id);
+            app(PenilaianService::class)->nilaiSekarang($peserta->id);
             event(new PesertaStatusChanged($peserta->id, $peserta->sesi_ruang_id, 'selesai'));
             event(new PesertaSubmitted($peserta->id, $peserta->sesi_ruang_id));
             event(new WaktuHabis($peserta->id));
@@ -468,6 +504,20 @@ class UjianController extends Controller
             'last_client_seq' => $peserta->last_client_seq,
             'waktu_selesai' => $peserta->waktu_selesai?->toIso8601String(),
         ]);
+    }
+
+    /**
+     * Peserta yang menjadi tujuan autosave. Seorang siswa punya satu baris peserta untuk tiap jadwal yang ia ikuti,
+     * jadi baris terbaru belum tentu ujian yang sedang dikerjakan: yang berjalan didahulukan, lalu yang baru selesai.
+     */
+    private function pesertaUjianBerjalan(int $siswaId): ?PesertaUjian
+    {
+        return PesertaUjian::query()
+            ->where('siswa_id', $siswaId)
+            ->orderByRaw("case status when 'mengerjakan' then 0 when 'terkunci' then 1 when 'selesai' then 2 else 3 end")
+            ->latest('updated_at')
+            ->latest('id')
+            ->first();
     }
 
     private function normalisasiJawaban(PesertaUjian $peserta, int $soalId, ?string $tipe, mixed $jawaban): mixed
@@ -571,17 +621,28 @@ class UjianController extends Controller
      */
     public function submit(Request $request): JsonResponse
     {
-        $siswa = $request->user()->siswa;
-        $peserta = PesertaUjian::where('siswa_id', $siswa?->id)
-            ->whereIn('status', ['mengerjakan', 'terkunci'])
-            ->latest('id')
-            ->first();
+        $validated = $request->validate([
+            'alasan' => ['nullable', 'string', 'in:waktu_habis'],
+            'peserta_id' => ['nullable', 'integer'],
+        ]);
+        $siswaId = (int) $request->user()->siswa?->id;
+        $berjalan = ['mengerjakan', 'terkunci'];
+        $peserta = isset($validated['peserta_id'])
+            ? PesertaUjian::where('siswa_id', $siswaId)->whereIn('status', $berjalan)->find($validated['peserta_id'])
+            : $this->pesertaSaatIni($siswaId, $berjalan);
 
         if (! $peserta) {
             return response()->json(['error' => ['code' => 'ALREADY_SUBMITTED', 'message' => 'Ujian sudah diselesaikan.']], 422);
         }
 
-        $this->prosesSubmit($peserta, false, $request);
+        $waktuHabis = isset($validated['alasan']);
+
+        // Hitung mundur di perangkat bisa meleset; pengiriman otomatis hanya diterima bila waktu di server memang habis.
+        if ($waktuHabis && $peserta->waktu_selesai && Carbon::now()->addSeconds(5)->lessThan($peserta->waktu_selesai)) {
+            return response()->json(['error' => ['code' => 'WAKTU_BELUM_HABIS', 'message' => 'Waktu ujian masih tersisa.']], 409);
+        }
+
+        $this->prosesSubmit($peserta, $waktuHabis, $request);
 
         // Siswa HANYA menerima pesan selesai tanpa nilai / skor / pembahasan (FR-BE-69)
         return response()->json([
@@ -620,7 +681,7 @@ class UjianController extends Controller
         });
 
         if ($sesiRuangId) {
-            ProsesPenilaianPeserta::dispatch($peserta->id);
+            app(PenilaianService::class)->nilaiSekarang($peserta->id);
             event(new PesertaStatusChanged($peserta->id, $sesiRuangId, 'selesai'));
             event(new PesertaSubmitted($peserta->id, $sesiRuangId));
             if ($waktuHabis) {

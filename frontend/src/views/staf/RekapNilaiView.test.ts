@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }))
@@ -109,6 +109,58 @@ describe('RekapNilaiView paginasi', () => {
     await wrapper.find('input[placeholder^="Ketik"]').setValue('Siswa 07')
     expect(wrapper.text()).not.toContain('Menampilkan')
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+    wrapper.unmount()
+  })
+})
+
+describe('RekapNilaiView penyegaran otomatis', () => {
+  const buat = (nilai: string) =>
+    Array.from({ length: 30 }, (_, i) => ({
+      peserta_id: i + 1, nama_siswa: `Siswa ${i + 1}`, nis: String(2000 + i), kelas: 'X-1',
+      status_peserta: 'selesai', nilai_status: 'final', total: '1.00', maksimal: '1.00', nilai_akhir: nilai
+    }))
+  let isi = buat('40.00')
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    isi = buat('40.00')
+    get.mockReset().mockImplementation((url: string) => {
+      if (url === '/mapel') return Promise.resolve({ data: { data: [{ id: 1, nama: 'IPA' }] } })
+      if (url === '/kelas') return Promise.resolve({ data: { data: [] } })
+      if (url === '/jadwal') return Promise.resolve({ data: { data: [{ id: 3, nama: 'UTS', mapel_id: 1, mapel: { nama: 'IPA' } }] } })
+      if (url === '/nilai') return Promise.resolve({ data: { data: isi } })
+      return Promise.reject(new Error(`URL tak terduga: ${url}`))
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('memuat nilai baru tiap 30 detik tanpa mengembalikan ke halaman pertama, dan bisa dimatikan', async () => {
+    const wrapper = pasang()
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text() === 'Berikutnya')!.trigger('click')
+
+    isi = buat('90.00')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(wrapper.text()).toContain('90.00')
+    expect(wrapper.text()).toContain('2 / 2')
+
+    await wrapper.find('input[type="checkbox"]').setValue(false)
+    const sebelum = get.mock.calls.length
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(get.mock.calls.length).toBe(sebelum)
+    wrapper.unmount()
+  })
+
+  it('data lama tetap tampil bila penyegaran gagal', async () => {
+    const wrapper = pasang()
+    await flushPromises()
+    get.mockImplementation(() => Promise.reject(new Error('Server sibuk')))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(wrapper.text()).toContain('40.00')
+    expect(wrapper.text()).toContain('Server sibuk')
     wrapper.unmount()
   })
 })

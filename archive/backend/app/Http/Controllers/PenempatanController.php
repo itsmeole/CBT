@@ -262,26 +262,48 @@ class PenempatanController extends Controller
     }
 
     /**
-     * Hapus jadwal beserta sesi ruang dan penempatannya. Hanya bila ujian belum berjalan: belum ada
-     * peserta yang hadir atau mulai. Paket dan soalnya terbuka kembali.
+     * Ringkasan data yang ikut terhapus bila jadwal dihapus, untuk ditampilkan sebelum konfirmasi.
+     */
+    public function dampakHapusJadwal(int $jadwalId): JsonResponse
+    {
+        $jadwal = JadwalUjian::findOrFail($jadwalId);
+        $sesiIds = SesiRuang::where('jadwal_ujian_id', $jadwal->id)->pluck('id');
+        $pesertaIds = PesertaUjian::whereIn('sesi_ruang_id', $sesiIds)->pluck('id');
+
+        return response()->json(['data' => [
+            'sesi' => $sesiIds->count(),
+            'peserta' => $pesertaIds->count(),
+            'sudah_berjalan' => PesertaUjian::whereIn('sesi_ruang_id', $sesiIds)
+                ->where(fn ($q) => $q->where('status', '!=', 'belum_login')->orWhere('hadir', true))
+                ->exists(),
+            'jawaban' => DB::table('jawaban_siswa')->whereIn('peserta_ujian_id', $pesertaIds)->count(),
+            'nilai' => DB::table('nilai')->whereIn('peserta_ujian_id', $pesertaIds)->count(),
+            'berita_acara' => DB::table('berita_acara')->whereIn('sesi_ruang_id', $sesiIds)->count(),
+        ]]);
+    }
+
+    /**
+     * Hapus jadwal beserta sesi ruang dan penempatannya. Bila ujian sudah berjalan (ada peserta hadir/mulai),
+     * penghapusan hanya dilakukan dengan `paksa=1`: jawaban, nilai, token, dan berita acara ikut terhapus permanen.
      */
     public function destroyJadwal(Request $request, int $jadwalId): JsonResponse
     {
         $jadwal = JadwalUjian::findOrFail($jadwalId);
         $sesiIds = SesiRuang::where('jadwal_ujian_id', $jadwal->id)->pluck('id');
+        $paksa = $request->boolean('paksa');
 
         $sudahBerjalan = PesertaUjian::whereIn('sesi_ruang_id', $sesiIds)
             ->where(fn ($q) => $q->where('status', '!=', 'belum_login')->orWhere('hadir', true))
             ->exists();
-        if ($sudahBerjalan) {
-            return $this->error('IN_USE', 'Jadwal tidak dapat dihapus karena ujian sudah berjalan atau kehadiran sudah dicatat.', 422);
+        if ($sudahBerjalan && ! $paksa) {
+            return $this->error('IN_USE', 'Ujian sudah berjalan atau kehadiran sudah dicatat. Gunakan hapus paksa bila data tersebut memang ingin dibuang.', 422);
         }
 
-        DB::transaction(function () use ($jadwal, $sesiIds, $request): void {
-            PesertaUjian::whereIn('sesi_ruang_id', $sesiIds)->delete();
-            SesiRuang::whereIn('id', $sesiIds)->delete();
-            $jadwal->delete();
-            $this->auditLog->record($request->user(), 'jadwal.dihapus', 'jadwal_ujian', $jadwal->id, ['nama' => $jadwal->nama, 'sesi' => $sesiIds->count()], $request);
+        DB::transaction(function () use ($jadwal, $sesiIds, $request, $paksa, $sudahBerjalan): void {
+            $this->auditLog->record($request->user(), 'jadwal.dihapus', 'jadwal_ujian', $jadwal->id, ['nama' => $jadwal->nama, 'sesi' => $sesiIds->count(), 'paksa' => $paksa && $sudahBerjalan], $request);
+            // Berita acara menahan penghapusan sesi (restrict): dibuang lebih dulu. Sisanya ikut terhapus lewat cascade basis data.
+            DB::table('berita_acara')->whereIn('sesi_ruang_id', $sesiIds)->delete();
+            $jadwal->forceDelete();
         });
 
         return response()->json(['message' => 'Jadwal ujian berhasil dihapus.']);

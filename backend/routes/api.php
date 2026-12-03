@@ -40,6 +40,7 @@ Route::prefix('v1')->group(function () {
             Route::get('pengawasan/sesi', [PengawasanController::class, 'daftarSesi']);
             Route::get('sesi-ruang/{id}/monitoring', [PengawasanController::class, 'monitoring']);
             Route::get('pengawasan/jadwal/{id}/monitoring', [PengawasanController::class, 'monitoringJadwal']);
+            Route::get('pengawasan/sesi/{id}/monitoring-kelompok', [PengawasanController::class, 'monitoringKelompok'])->whereNumber('id');
             Route::post('peserta/{id}/unlock', [PengawasanController::class, 'unlock']);
             Route::post('laporan-pdf/{jenis}', [LaporanPdfController::class, 'store']);
             Route::get('laporan-pdf/{laporanId}', [LaporanPdfController::class, 'show'])->whereNumber('laporanId');
@@ -71,6 +72,8 @@ Route::prefix('v1')->group(function () {
 
         Route::middleware('role:guru,operator,superadmin')->group(function () {
             Route::get('nilai', [NilaiController::class, 'index']);
+            Route::get('pratinjau/mapel', [PratinjauSoalController::class, 'mapel']);
+            Route::get('pratinjau/soal', [PratinjauSoalController::class, 'soal']);
             Route::get('analisis-butir/{jadwalId}', [AnalisisButirController::class, 'show']);
             Route::get('periksa-jawaban', [PeriksaJawabanController::class, 'index']);
             Route::get('periksa-jawaban/{pesertaId}', [PeriksaJawabanController::class, 'show'])->whereNumber('pesertaId');
@@ -89,14 +92,13 @@ Route::prefix('v1')->group(function () {
         Route::middleware('role:operator,superadmin')->group(function () {
             Route::put('bobot-tipe', [JadwalController::class, 'updateBobotTipe']);
             Route::post('jadwal', [JadwalController::class, 'storeJadwal']);
-            Route::get('pratinjau/mapel', [PratinjauSoalController::class, 'mapel']);
-            Route::get('pratinjau/soal', [PratinjauSoalController::class, 'soal']);
             Route::post('jadwal/gabungan', [JadwalController::class, 'storeJadwalGabungan']);
             Route::post('sesi-ruang', [JadwalController::class, 'storeSesiRuang']);
             Route::get('jadwal/{id}/penempatan', [PenempatanController::class, 'show']);
             Route::post('jadwal/{id}/penempatan', [PenempatanController::class, 'store']);
             Route::post('jadwal/{id}/penempatan/sinkron', [PenempatanController::class, 'sinkron'])->whereNumber('id');
             Route::delete('jadwal/{id}/penempatan', [PenempatanController::class, 'destroy']);
+            Route::get('jadwal/{id}/dampak-hapus', [PenempatanController::class, 'dampakHapusJadwal'])->whereNumber('id');
             Route::delete('jadwal/{id}', [PenempatanController::class, 'destroyJadwal'])->whereNumber('id');
             Route::post('sesi-ruang/{id}/pengawas', [JadwalController::class, 'plotPengawas']);
             Route::post('sesi-ruang/{id}/token/generate', [JadwalController::class, 'generateToken']);
@@ -187,6 +189,7 @@ Route::prefix('v1')->group(function () {
             // Paket Soal
             Route::get('paket-soal', [JadwalController::class, 'getPaketSoal']);
             Route::post('paket-soal', [JadwalController::class, 'storePaketSoal']);
+            Route::put('paket-soal/{id}', [JadwalController::class, 'updatePaketSoal'])->whereNumber('id');
             Route::delete('paket-soal/{id}', [JadwalController::class, 'destroyPaketSoal']);
         });
 

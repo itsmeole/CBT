@@ -31,7 +31,9 @@ class NilaiController extends Controller
             ], 403);
         }
 
-        app(PengerjaanUjianService::class)->submitKedaluwarsa($jadwal->sesiRuang()->pluck('id')->all(), true);
+        $sesiIds = $jadwal->sesiRuang()->pluck('id')->all();
+        app(PengerjaanUjianService::class)->submitKedaluwarsa($sesiIds);
+        $this->penilaian->nilaiYangBelumDihitung($sesiIds);
 
         $pesertaQuery = PesertaUjian::query()
             ->with(['siswa.user', 'siswa.kelas', 'nilai'])

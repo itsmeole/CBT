@@ -192,3 +192,8 @@
   white-space: pre;
   font-size: inherit;
 }
+
+/* Satu baris teks bertulisan Arab/Latin yang arahnya ditentukan sendiri (lihat terapkanArahTeks). */
+.konten-soal .baris-bidi {
+  display: block;
+}

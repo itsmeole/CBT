@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import TabelMemuat from '@/components/TabelMemuat.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import StafLayout from '@/components/StafLayout.vue'
 import { apiClient } from '@/api/client'
 import FilterJadwal from '@/components/FilterJadwal.vue'
@@ -43,27 +43,49 @@ const menunggu = computed(() => baris.value.filter((b) => b.status_peserta === '
 const final = computed(() => baris.value.filter((b) => b.nilai_status === 'final' && !b.tidak_mengerjakan).length)
 const tidakMengerjakan = computed(() => baris.value.filter((b) => b.tidak_mengerjakan).length)
 
-async function muatNilai() {
+const INTERVAL_MS = 30_000
+const otomatis = ref(true)
+const diperbarui = ref('')
+/** Hanya balasan permintaan terakhir yang dipakai, agar balasan lama tidak menimpa pilihan baru. */
+let permintaan = 0
+
+/** `senyap`: penyegaran tanpa kerangka pemuatan; data lama dipertahankan bila gagal. */
+async function muatNilai(senyap = false) {
   if (!jadwalId.value) return
-  loading.value = true
+  const nomor = ++permintaan
+  if (!senyap) {
+    baris.value = []
+    diperbarui.value = ''
+    loading.value = true
+  }
   errorMessage.value = ''
   try {
     const res = await apiClient.get('/nilai', {
       params: kelasId.value !== '' ? { jadwal_id: jadwalId.value, kelas_id: kelasId.value } : { jadwal_id: jadwalId.value }
     })
+    if (nomor !== permintaan) return
     baris.value = res.data.data ?? []
+    diperbarui.value = new Date().toLocaleTimeString('id-ID')
   } catch (err) {
-    baris.value = []
+    if (nomor !== permintaan) return
     errorMessage.value = err instanceof Error ? err.message : 'Gagal memuat rekap nilai.'
   } finally {
-    loading.value = false
+    if (nomor === permintaan) loading.value = false
   }
 }
 
-watch([jadwalId, kelasId], muatNilai)
-// Pencarian atau data baru: kembali ke halaman pertama, dan jaga halaman tetap dalam rentang.
-watch([keyword, baris], () => {
+const timer = setInterval(() => {
+  if (otomatis.value && !loading.value && document.visibilityState === 'visible') void muatNilai(true)
+}, INTERVAL_MS)
+onBeforeUnmount(() => clearInterval(timer))
+
+watch([jadwalId, kelasId], () => muatNilai())
+// Pencarian atau pilihan baru: kembali ke halaman pertama. Penyegaran otomatis mempertahankan halaman.
+watch([keyword, jadwalId, kelasId], () => {
   halaman.value = 1
+})
+watch(totalHalaman, (total) => {
+  if (halaman.value > total) halaman.value = total
 })
 </script>
 
@@ -88,6 +110,15 @@ watch([keyword, baris], () => {
           <span class="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-700">Total peserta: <strong>{{ baris.length }}</strong></span>
         </template>
       </FilterJadwal>
+
+      <div v-if="jadwalId" class="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+        <label class="flex items-center gap-2 font-medium">
+          <input v-model="otomatis" type="checkbox" class="h-4 w-4" />
+          Segarkan otomatis tiap 30 detik
+        </label>
+        <button type="button" class="font-semibold text-brand-600" @click="muatNilai(true)">Segarkan sekarang</button>
+        <span v-if="diperbarui" role="status">Diperbarui {{ diperbarui }}</span>
+      </div>
 
       <div class="card overflow-x-auto bg-white">
         <table class="w-full min-w-[640px] text-left text-sm">

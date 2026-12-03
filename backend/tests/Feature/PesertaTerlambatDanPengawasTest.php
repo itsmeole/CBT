@@ -18,6 +18,7 @@ use App\Models\Siswa;
 use App\Models\TahunAjaran;
 use App\Models\TokenUjian;
 use App\Models\User;
+use App\Services\AuditLogService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -49,6 +50,18 @@ class PesertaTerlambatDanPengawasTest extends TestCase
         $this->assertNotEmpty($telat->urutan_soal);
         $this->assertTrue($telat->waktu_selesai->isFuture());
         $this->actingAs($telat->siswa->user, 'sanctum')->getJson('/api/v1/ujian/soal')->assertOk()->assertJsonCount(1, 'data');
+    }
+
+    public function test_a_late_student_in_a_room_nobody_started_is_still_started_after_mulai_serentak(): void
+    {
+        $d = $this->fixture();
+        $this->buatToken($d);
+        // Mulai Serentak sudah ditekan operator, tetapi tidak ada siswa siap di ruang ini saat itu.
+        app(AuditLogService::class)->record(null, 'ujian.mulai_serentak', 'jadwal_ujian', $d['sesi1']->jadwal_ujian_id);
+
+        $this->actingAs($d['telat']->siswa->user, 'sanctum')->postJson('/api/v1/ujian/join', ['token' => 'ABC123'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'mengerjakan');
     }
 
     public function test_a_student_joining_before_anyone_has_started_still_waits_for_the_operator(): void
@@ -101,6 +114,49 @@ class PesertaTerlambatDanPengawasTest extends TestCase
 
         $this->assertSame('selesai', $lama->fresh()->status);
         $this->assertNotNull($lama->fresh()->nilai, 'Nilai dihitung langsung tanpa worker antrean.');
+    }
+
+    public function test_a_supervising_teacher_sees_the_schedule_of_the_day_read_only_even_without_teaching_the_subject(): void
+    {
+        $d = $this->fixture();
+        $jadwalId = $d['sesi1']->jadwal_ujian_id;
+
+        $ids = $this->actingAs($d['pengawasRuang1'], 'sanctum')->getJson('/api/v1/jadwal')->assertOk()->json('data.*.id');
+        $this->assertContains($jadwalId, $ids);
+
+        $asing = User::factory()->role('guru')->create();
+        Guru::create(['user_id' => $asing->id]);
+        $this->actingAs($asing, 'sanctum')->getJson('/api/v1/jadwal')->assertOk()->assertJsonCount(0, 'data');
+        $this->actingAs($d['pengawasRuang1'], 'sanctum')->deleteJson("/api/v1/jadwal/{$jadwalId}")->assertForbidden();
+    }
+
+    public function test_stale_waiting_or_expired_participations_in_old_sessions_do_not_block_joining_a_new_exam(): void
+    {
+        $d = $this->fixture();
+        $telat = $d['telat'];
+        $this->buatToken($d);
+
+        // Pendaftaran lama di jadwal hari lalu: satu masih "menunggu", satu "mengerjakan" dengan waktu habis.
+        $jadwalLama = $d['sesi1']->jadwalUjian->replicate();
+        $jadwalLama->tanggal = '2026-11-01';
+        $jadwalLama->save();
+        $sesiLama = SesiRuang::create(['jadwal_ujian_id' => $jadwalLama->id, 'ruang_id' => $d['sesi1']->ruang_id, 'sesi_ke' => 1, 'jam_mulai' => '08:00', 'jam_akhir' => '12:00']);
+        $sesiLama2 = SesiRuang::create(['jadwal_ujian_id' => $jadwalLama->id, 'ruang_id' => $d['sesi2']->ruang_id, 'sesi_ke' => 2, 'jam_mulai' => '08:00', 'jam_akhir' => '12:00']);
+        PesertaUjian::create(['siswa_id' => $telat->siswa_id, 'sesi_ruang_id' => $sesiLama->id, 'status' => 'menunggu', 'hadir' => false]);
+        PesertaUjian::create(['siswa_id' => $telat->siswa_id, 'sesi_ruang_id' => $sesiLama2->id, 'status' => 'mengerjakan', 'hadir' => true, 'waktu_mulai' => now()->subDays(3), 'waktu_selesai' => now()->subDays(3)->addHour()]);
+
+        $this->actingAs($telat->siswa->user, 'sanctum')->postJson('/api/v1/ujian/join', ['token' => 'ABC123'])->assertOk();
+    }
+
+    public function test_an_unfinished_exam_in_a_session_that_is_still_open_still_blocks_joining(): void
+    {
+        $d = $this->fixture();
+        $telat = $d['telat'];
+        $this->buatToken($d);
+        PesertaUjian::create(['siswa_id' => $telat->siswa_id, 'sesi_ruang_id' => $d['sesi2']->id, 'status' => 'menunggu', 'hadir' => false]);
+
+        $this->actingAs($telat->siswa->user, 'sanctum')->postJson('/api/v1/ujian/join', ['token' => 'ABC123'])
+            ->assertStatus(409)->assertJsonPath('error.code', 'ACCOUNT_IN_USE');
     }
 
     public function test_a_supervisor_can_unlock_and_reset_login_in_other_rooms_on_the_same_day_but_not_manage_attendance(): void

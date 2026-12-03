@@ -126,13 +126,14 @@ export const router = createRouter({
       component: () => import('@/views/staf/AuditLogView.vue'),
       meta: { roles: ['superadmin'] }
     },
-    // Pratinjau tampilan siswa: sengaja tidak ada di menu mana pun, hanya dibuka lewat alamat. Dijaga juga di server.
+    // Pratinjau soal interaktif untuk staf (menu Pratinjau Soal). Dijaga juga di server.
     {
-      path: '/pratinjau',
+      path: '/staf/pratinjau',
       name: 'staf-pratinjau',
       component: () => import('@/views/staf/PratinjauSoalView.vue'),
-      meta: { roles: ['superadmin', 'operator'] }
+      meta: { roles: ['superadmin', 'operator', 'guru'] }
     },
+    { path: '/pratinjau', redirect: { name: 'staf-pratinjau' } },
     { path: '/pertinjau', redirect: { name: 'staf-pratinjau' } },
     {
       path: '/403',

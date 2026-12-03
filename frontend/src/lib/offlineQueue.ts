@@ -18,6 +18,8 @@ export interface JawabanAntrean {
   /** Nomor urut naik per peserta; server menolak nomor yang lebih lama. */
   clientSeq: number
   waktuMs: number
+  /** Pemilik antrean: satu perangkat bisa dipakai beberapa peserta atau beberapa ujian. */
+  pesertaId?: number
 }
 
 export interface LockAntrean {
@@ -111,7 +113,12 @@ async function kosongkan(nama: NamaAntrean): Promise<void> {
   )
 }
 
-export const antrekanJawaban = (item: JawabanAntrean): Promise<void> => tambah('jawaban', item)
+/**
+ * Jawaban disalin menjadi data polos dulu: objek/array reaktif (Proxy Vue) ditolak IndexedDB (DataCloneError),
+ * yang membuat antrean jatuh ke memori dan hilang saat halaman dimuat ulang.
+ */
+export const antrekanJawaban = (item: JawabanAntrean): Promise<void> =>
+  tambah('jawaban', { ...item, jawaban: JSON.parse(JSON.stringify(item.jawaban ?? null)) })
 export const antrekanLock = (item: LockAntrean): Promise<void> => tambah('lock', item)
 
 export const ambilJawabanBerkey = (): Promise<ItemBerkey<JawabanAntrean>[]> => ambilBerkey<JawabanAntrean>('jawaban')

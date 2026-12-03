@@ -2,12 +2,14 @@
 
 namespace App\Services;
 
+use App\Jobs\ProsesPenilaianPeserta;
 use App\Models\BankSoal;
 use App\Models\JadwalUjian;
 use App\Models\JawabanSiswa;
 use App\Models\Nilai;
 use App\Models\PesertaUjian;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
 
 class PenilaianService
 {
@@ -127,6 +129,45 @@ class PenilaianService
         }
 
         return $hasil;
+    }
+
+    /**
+     * Hitung nilai peserta yang sudah selesai saat itu juga, tanpa bergantung pada worker antrean. Bila gagal,
+     * kesalahan dilaporkan dan penilaian diantrekan sebagai cadangan, sehingga pengumpulan ujian tidak ikut gagal.
+     */
+    public function nilaiSekarang(int $pesertaId): bool
+    {
+        try {
+            DB::transaction(function () use ($pesertaId): void {
+                $peserta = PesertaUjian::query()->whereKey($pesertaId)->lockForUpdate()->first();
+                if ($peserta && $peserta->status === 'selesai') {
+                    $this->nilaiPeserta($peserta);
+                }
+            });
+
+            return true;
+        } catch (\Throwable $e) {
+            report($e);
+            ProsesPenilaianPeserta::dispatch($pesertaId)->afterCommit();
+
+            return false;
+        }
+    }
+
+    /**
+     * Pulihkan peserta berstatus selesai yang belum punya nilai (mis. penilaian tertahan di antrean).
+     *
+     * @param  array<int, int>  $sesiIds
+     */
+    public function nilaiYangBelumDihitung(array $sesiIds): int
+    {
+        $pesertaIds = PesertaUjian::query()
+            ->whereIn('sesi_ruang_id', $sesiIds)
+            ->where('status', 'selesai')
+            ->whereDoesntHave('nilai')
+            ->pluck('id');
+
+        return $pesertaIds->filter(fn (int $id): bool => $this->nilaiSekarang($id))->count();
     }
 
     public function nilaiPeserta(PesertaUjian $peserta): Nilai

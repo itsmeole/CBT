@@ -6,9 +6,9 @@ use App\Events\PesertaStatusChanged;
 use App\Events\PesertaSubmitted;
 use App\Events\UjianDimulai;
 use App\Events\WaktuHabis;
-use App\Jobs\ProsesPenilaianPeserta;
 use App\Models\BankSoal;
 use App\Models\JadwalUjian;
+use App\Models\LogAktivitas;
 use App\Models\PesertaUjian;
 use App\Models\SesiRuang;
 use Carbon\Carbon;
@@ -51,9 +51,8 @@ class PengerjaanUjianService
      * saat pemantauan/rekap dibuka, sehingga status tetap benar walau cron server belum aktif.
      *
      * @param  array<int, int>|null  $sesiIds  batasi pada sesi tertentu; null = semua
-     * @param  bool  $sinkron  hitung nilai saat itu juga (tanpa worker antrean)
      */
-    public function submitKedaluwarsa(?array $sesiIds = null, bool $sinkron = false): int
+    public function submitKedaluwarsa(?array $sesiIds = null): int
     {
         $pesertaIds = PesertaUjian::query()
             ->whereIn('status', ['mengerjakan', 'terkunci'])
@@ -80,15 +79,7 @@ class PengerjaanUjianService
 
             if ($sesiRuangId) {
                 $jumlah++;
-                if ($sinkron) {
-                    try {
-                        ProsesPenilaianPeserta::dispatchSync($pesertaId);
-                    } catch (\Throwable $e) {
-                        report($e);
-                    }
-                } else {
-                    ProsesPenilaianPeserta::dispatch($pesertaId);
-                }
+                app(PenilaianService::class)->nilaiSekarang((int) $pesertaId);
                 event(new PesertaStatusChanged((int) $pesertaId, $sesiRuangId, 'selesai'));
                 event(new PesertaSubmitted((int) $pesertaId, $sesiRuangId));
                 event(new WaktuHabis((int) $pesertaId));
@@ -105,8 +96,30 @@ class PengerjaanUjianService
     public function submitKedaluwarsaBerkala(): void
     {
         if (Cache::add('submit-kedaluwarsa-berkala', 1, 20)) {
-            $this->submitKedaluwarsa(null, true);
+            $this->submitKedaluwarsa();
         }
+    }
+
+    /**
+     * Sesi dianggap sudah dimulai bila ada peserta di sesi itu yang sudah mulai, atau operator telah menekan
+     * Mulai Serentak (jadwal ini) / Mulai Ruang (sesi ini) pada jendela waktu sesi, walau tidak ada siswa siap
+     * di ruang ini saat itu, sehingga siswa yang masuk belakangan tidak terjebak di ruang tunggu.
+     */
+    public function sesiSudahDimulaiOperator(SesiRuang $sesi, JadwalUjian $jadwal): bool
+    {
+        if (PesertaUjian::where('sesi_ruang_id', $sesi->id)->whereNotNull('waktu_mulai')->exists()) {
+            return true;
+        }
+
+        $bukaSesi = Carbon::parse($jadwal->tanggal->format('Y-m-d').' '.$sesi->jam_mulai, 'Asia/Jakarta')
+            ->setTimezone(config('app.timezone'));
+
+        return LogAktivitas::query()
+            ->where('created_at', '>=', $bukaSesi)
+            ->where(fn ($q) => $q
+                ->where(fn ($x) => $x->where('aksi', 'ujian.mulai_serentak')->where('target_type', 'jadwal_ujian')->where('target_id', $jadwal->id))
+                ->orWhere(fn ($x) => $x->where('aksi', 'ujian.mulai_sesi')->where('target_type', 'sesi_ruang')->where('target_id', $sesi->id)))
+            ->exists();
     }
 
     /**
@@ -122,7 +135,7 @@ class PengerjaanUjianService
 
         $sesi = SesiRuang::with('jadwalUjian.paketSoal.items')->find($peserta->sesi_ruang_id);
         $jadwal = $sesi?->jadwalUjian;
-        if (! $sesi || ! $jadwal || ! PesertaUjian::where('sesi_ruang_id', $sesi->id)->whereNotNull('waktu_mulai')->exists()) {
+        if (! $sesi || ! $jadwal || ! $this->sesiSudahDimulaiOperator($sesi, $jadwal)) {
             return false;
         }
 

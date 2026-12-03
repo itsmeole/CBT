@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decodeEntitasMath, renderLatex, renderMathInHtml } from './katex'
+import { decodeEntitasMath, renderLatex, renderMathInHtml, terapkanArahTeks } from './katex'
 
 describe('renderLatex', () => {
   it('merender formula inline ke html katex', () => {
@@ -70,5 +70,26 @@ describe('decodeEntitasMath', () => {
     expect(html).toContain('katex-display')
     expect(html).not.toContain('&amp;amp;')
     expect(html).not.toContain('katex-error')
+  })
+})
+
+describe('terapkanArahTeks', () => {
+  it('memecah baris Arab dan Latin dalam satu paragraf agar tiap baris punya arah sendiri', () => {
+    const html = terapkanArahTeks('<p>Perhatikan kalimat berikut!<br>هَذَا مَقْصَف نَظِيفٌ.<br>Arti kata ....</p>')
+    expect(html).toContain('<span class="baris-bidi" dir="auto">Perhatikan kalimat berikut!</span>')
+    expect(html).toContain('<span class="baris-bidi" dir="auto">هَذَا مَقْصَف نَظِيفٌ.</span>')
+    expect(html).toContain('<p dir="auto">')
+  })
+
+  it('memberi dir="auto" pada setiap blok, kecuali yang sudah punya dir', () => {
+    const html = terapkanArahTeks('<p>مرحبا</p><div dir="ltr">x</div><ul><li>كتاب</li></ul>')
+    expect(html).toContain('<p dir="auto">')
+    expect(html).toContain('<div dir="ltr">')
+    expect(html).toContain('<li dir="auto">')
+  })
+
+  it('tidak mengubah teks tanpa huruf Arab/Ibrani', () => {
+    const asli = '<p>Hitung 2 + 3<br>lalu jumlahkan</p><pre>kode</pre>'
+    expect(terapkanArahTeks(asli)).toBe(asli)
   })
 })

@@ -69,10 +69,15 @@ class HtmlSanitizerService
                     }
 
                     // Audio hanya boleh berasal dari media yang diunggah ke server ini (bukan URL luar).
-                    if ($tag === 'audio' && $name === 'src' && ! preg_match('#^/storage/[A-Za-z0-9._/-]+$#', $attribute->value)) {
-                        $node->removeAttributeNode($attribute);
+                    // URL absolut milik server ini (hasil unggah) disimpan sebagai path relatif /storage/...
+                    if ($tag === 'audio' && $name === 'src') {
+                        $path = self::pathMediaLokal($attribute->value);
+                        if ($path === null) {
+                            $node->removeAttributeNode($attribute);
 
-                        continue;
+                            continue;
+                        }
+                        $attribute->value = $path;
                     }
 
                     if ($name === 'src' && preg_match('/^\s*(?:javascript|data|vbscript):/i', $attribute->value)) {
@@ -83,5 +88,33 @@ class HtmlSanitizerService
                 $parent->removeChild($node);
             }
         }
+    }
+
+    /** Path /storage/... bila nilai berupa path relatif atau URL absolut milik server ini; selain itu null. */
+    private static function pathMediaLokal(string $nilai): ?string
+    {
+        $nilai = trim($nilai);
+        if (preg_match('#^/storage/[A-Za-z0-9._/-]+$#', $nilai)) {
+            return $nilai;
+        }
+
+        $bagian = parse_url($nilai);
+        if (! is_array($bagian) || ! in_array(strtolower($bagian['scheme'] ?? ''), ['http', 'https'], true) || empty($bagian['host'])) {
+            return null;
+        }
+        $hostLokal = [];
+        try {
+            $hostLokal[] = strtolower((string) parse_url((string) config('app.url'), PHP_URL_HOST));
+            $hostLokal[] = strtolower(request()->getHost());
+        } catch (\Throwable) {
+            // Tanpa kontainer aplikasi (mis. uji unit murni): hanya path relatif yang diterima.
+        }
+        $hostLokal = array_filter($hostLokal);
+        $path = $bagian['path'] ?? '';
+        if (! in_array(strtolower($bagian['host']), $hostLokal, true) || ! preg_match('#^/storage/[A-Za-z0-9._/-]+$#', $path)) {
+            return null;
+        }
+
+        return $path;
     }
 }

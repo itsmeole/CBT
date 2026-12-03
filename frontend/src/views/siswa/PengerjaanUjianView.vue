@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { ref, onMounted, computed, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { apiClient } from '@/api/client'
+import { ApiError, apiClient } from '@/api/client'
 import { useUjianStore, type PesertaStatus } from '@/stores/ujian'
 import MenjodohkanPasang from '@/components/MenjodohkanPasang.vue'
 import { renderMathInHtml } from '@/lib/katex'
 import { pasangTutupKeyboardSaatKetuk } from '@/lib/keyboard'
 import { antrekanJawaban, bersihkanSemua } from '@/lib/offlineQueue'
-import { kirimLock, kosongkanAntrean, type HasilSinkron } from '@/lib/syncEngine'
+import { antreanPesertaAktif, kirimLock, kosongkanAntrean, setPesertaAktif, type HasilSinkron } from '@/lib/syncEngine'
 import {
   normalisasiSoal,
   nomorUrutBerikut,
@@ -21,6 +21,9 @@ type Jawaban = NilaiJawaban | undefined
 
 const router = useRouter()
 const ujianStore = useUjianStore()
+// Store bertahan antar halaman. Waktu selesai ujian sebelumnya harus dibuang, kalau tidak penghitung waktu
+// langsung menyerahkan ujian yang baru dibuka sebelum statusnya sempat dimuat dari server.
+ujianStore.reset()
 
 const loading = ref(true)
 const errorMessage = ref('')
@@ -29,9 +32,10 @@ const currentIndex = ref(0)
 const answers = ref<Record<number, Jawaban>>({})
 const raguMap = ref<Record<number, boolean>>({})
 
-type SyncStatus = 'saved' | 'saving' | 'offline'
+type SyncStatus = 'saved' | 'saving' | 'offline' | 'ditolak'
 const syncStatus = ref<SyncStatus>('saved')
 let clientSeq = 0
+let pesertaId: number | undefined
 
 const showNavDrawer = ref(false)
 const showSubmitModal = ref(false)
@@ -90,6 +94,7 @@ async function sinkronStateServer(): Promise<PesertaStatus | null> {
     router.replace({ name: 'siswa-selesai' })
     return 'selesai'
   }
+  if (state.waktu_server_ms) ujianStore.sinkronWaktu(state.waktu_server_ms)
   ujianStore.terapkanStateServer({ status: state.status, waktuSelesaiMs: state.waktu_selesai_ms ?? null })
   return state.status as PesertaStatus
 }
@@ -120,9 +125,17 @@ async function fetchExamData() {
       return
     }
 
+    if (state.waktu_server_ms) ujianStore.sinkronWaktu(state.waktu_server_ms)
     ujianStore.terapkanStateServer({ status: state.status, waktuSelesaiMs: state.waktu_selesai_ms ?? null })
+    // Lanjutkan nomor urut dari server: jam perangkat pengganti bisa lebih lambat dari perangkat sebelumnya.
+    clientSeq = Math.max(clientSeq, Number(state.last_client_seq ?? 0))
     const tersimpan: Record<string, NilaiJawaban> = state.jawaban_tersimpan ?? {}
     answers.value = Object.fromEntries(Object.entries(tersimpan).map(([id, j]) => [Number(id), j]))
+    pesertaId = state.peserta_id
+    setPesertaAktif(pesertaId ?? null)
+    const tertunda = await pulihkanAntrean()
+    // Kirim sisa antrean dari sebelum halaman dimuat ulang; saat terkunci dikirim setelah kunci dibuka.
+    if (tertunda && state.status === 'mengerjakan') void sinkronkan()
 
     // Saat terkunci soal tidak dimuat; overlay tampil dan dimuat setelah dibuka kuncinya.
     if (state.status === 'mengerjakan') await muatSoal()
@@ -134,6 +147,16 @@ async function fetchExamData() {
 }
 
 // ---------- Autosave (FR-FE-30, FR-FE-32, FR-FE-33) ----------
+/** Jawaban yang belum sampai ke server tetap tampil setelah halaman dimuat ulang. Mengembalikan true bila ada. */
+async function pulihkanAntrean(): Promise<boolean> {
+  const antrean = await antreanPesertaAktif()
+  for (const { item } of antrean) {
+    answers.value[Number(item.soalId)] = item.jawaban as Jawaban
+    clientSeq = Math.max(clientSeq, item.clientSeq)
+  }
+  return antrean.length > 0
+}
+
 let saveDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
 function triggerAutosave(soalId: number) {
@@ -145,7 +168,8 @@ function triggerAutosave(soalId: number) {
     soalId: String(soalId),
     jawaban: answers.value[soalId] ?? null,
     clientSeq,
-    waktuMs: Date.now()
+    waktuMs: Date.now(),
+    pesertaId
   })
     .catch(() => {})
     .then(() => {
@@ -162,6 +186,8 @@ async function sinkronkan(): Promise<HasilSinkron> {
     ujianStore.terapkanStateServer({ status: 'terkunci', waktuSelesaiMs: ujianStore.waktuSelesaiMs })
   } else if (hasil === 'selesai') {
     await sinkronStateServer()
+  } else if (hasil === 'ditolak') {
+    syncStatus.value = 'ditolak'
   } else {
     syncStatus.value = 'saved'
   }
@@ -199,10 +225,33 @@ function setPasangan(peta: Record<string, string | number>) {
   triggerAutosave(id)
 }
 
+/** Jenis masukan yang berasal dari luar ketikan: tempel, seret-lepas, dan penggantian teks oleh papan ketik (terjemah, saran). */
+const MASUKAN_DITOLAK = new Set(['insertFromPaste', 'insertFromPasteAsQuotation', 'insertFromDrop', 'insertFromYank', 'insertReplacementText'])
+/** Ketikan/saran kata normal paling panjang beberapa karakter; lonjakan lebih besar dari ini dianggap teks sisipan. */
+const BATAS_LONJAKAN_KARAKTER = 25
+const peringatanMasukan = ref('')
+
+function onEssayBeforeInput(event: InputEvent) {
+  // Papan ketik dengan fitur terjemah/tempel menyisipkan atau mengganti teks; tolak sebelum masuk ke kolom.
+  if (!event.isComposing && MASUKAN_DITOLAK.has(event.inputType)) {
+    event.preventDefault()
+    peringatanMasukan.value = 'Menempel atau menerjemahkan teks tidak diperbolehkan. Ketik jawaban Anda sendiri.'
+  }
+}
+
 function onEssayInput(event: Event) {
   if (!currentSoal.value || terkunci.value) return
   const id = currentSoal.value.soalId
-  answers.value[id] = (event.target as HTMLTextAreaElement).value
+  const kolom = event.target as HTMLTextAreaElement
+  const sebelumnya = String(answers.value[id] ?? '')
+  // Cadangan bila beforeinput tidak terkirim: teks yang melonjak sekaligus dikembalikan seperti semula.
+  if (kolom.value.length - sebelumnya.length > BATAS_LONJAKAN_KARAKTER) {
+    kolom.value = sebelumnya
+    peringatanMasukan.value = 'Menempel atau menerjemahkan teks tidak diperbolehkan. Ketik jawaban Anda sendiri.'
+    return
+  }
+  peringatanMasukan.value = ''
+  answers.value[id] = kolom.value
   triggerAutosave(id)
 }
 
@@ -230,16 +279,33 @@ function prevQuestion() {
 }
 
 // ---------- Submit (FR-FE-70) ----------
-async function submitExam() {
+async function submitExam(waktuHabis = false) {
   if (submitLoading.value) return
   submitLoading.value = true
   try {
     // Pastikan antrean jawaban terkirim sebelum menyerahkan ujian.
-    await kosongkanAntrean()
-    await apiClient.post('/ujian/submit')
+    const hasil = await kosongkanAntrean()
+    if (hasil === 'offline') {
+      syncStatus.value = 'offline'
+      throw new Error('Sebagian jawaban belum terkirim ke server. Periksa koneksi internet, lalu kumpulkan lagi.')
+    }
+    if (hasil === 'ditolak') {
+      syncStatus.value = 'ditolak'
+      throw new Error('Sebagian jawaban ditolak server dan belum tersimpan. Jangan tutup halaman ini, hubungi pengawas.')
+    }
+    // Server sudah menutup ujian (mis. waktu habis): tidak perlu submit lagi.
+    if (hasil === 'selesai' && (await sinkronStateServer()) === 'selesai') return
+    // Pengiriman otomatis ditandai agar server menolaknya bila waktu ujian ternyata masih ada.
+    await apiClient.post('/ujian/submit', { ...(waktuHabis ? { alasan: 'waktu_habis' } : {}), peserta_id: pesertaId })
     await bersihkanSemua()
     router.replace({ name: 'siswa-selesai' })
   } catch (err) {
+    if (err instanceof ApiError && (err.code === 'WAKTU_BELUM_HABIS' || err.code === 'ALREADY_SUBMITTED')) {
+      // Layar tidak sejalan dengan server (mis. jam perangkat meleset): ikuti jam dan status dari server.
+      await sinkronJamServer()
+      await sinkronStateServer().catch(() => null)
+      return
+    }
     showSubmitModal.value = false
     errorMessage.value = err instanceof Error ? err.message : 'Gagal mengumpulkan ujian. Silakan coba kembali.'
   } finally {
@@ -320,8 +386,24 @@ function preventCheatingEvents(e: Event) {
   return false
 }
 
+// Cadangan deteksi: pada sebagian HP (layar terbagi, jendela mengambang, panel notifikasi) peristiwa blur/visibility
+// tidak selalu terkirim, padahal halaman sudah kehilangan fokus. Dicek tiap detik, hanya setelah halaman pernah fokus.
+let pernahFokus = false
+let detikTanpaFokus = 0
+function periksaFokus() {
+  if (ujianStore.status !== 'mengerjakan' || typeof document.hasFocus !== 'function') return
+  if (document.hasFocus()) {
+    pernahFokus = true
+    detikTanpaFokus = 0
+    return
+  }
+  // Hilang fokus 2 detik berturut-turut: abaikan kedipan singkat (dialog bawaan, animasi peramban).
+  if (pernahFokus && ++detikTanpaFokus >= 2) laporkanPelanggaran('blur')
+}
+
 let tickTimer: ReturnType<typeof setInterval> | null = null
 let tickSecond = 0
+let kirimOtomatisSetelah = 0
 
 onMounted(() => {
   fetchExamData()
@@ -329,13 +411,15 @@ onMounted(() => {
   tickTimer = setInterval(() => {
     ujianStore.tick()
     tickSecond++
-    if (ujianStore.waktuSelesaiMs && ujianStore.sisaWaktuDetik <= 0 && !submitLoading.value) {
-      void submitExam()
+    periksaFokus()
+    if (ujianStore.waktuSelesaiMs && ujianStore.sisaWaktuDetik <= 0 && !submitLoading.value && tickSecond >= kirimOtomatisSetelah) {
+      kirimOtomatisSetelah = tickSecond + 5
+      void submitExam(true)
     }
     // Kunci dicek tiap 3 detik agar unlock cepat terasa; saat berjalan normal tiap 15 detik.
     if (tickSecond % (terkunci.value ? 3 : 15) === 0) void cekStatusBerkala()
     // Coba kirim ulang antrean bila sebelumnya offline.
-    if (syncStatus.value === 'offline' && tickSecond % 5 === 0) void sinkronkan()
+    if ((syncStatus.value === 'offline' || syncStatus.value === 'ditolak') && tickSecond % 5 === 0) void sinkronkan()
   }, 1000)
 
   document.addEventListener('contextmenu', preventCheatingEvents)
@@ -400,6 +484,10 @@ onUnmounted(() => {
           <span v-else-if="syncStatus === 'saved'" class="inline-flex items-center gap-1.5 font-semibold text-status-ok">
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.4" stroke="currentColor" class="h-3.5 w-3.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
             Tersimpan
+          </span>
+          <span v-else-if="syncStatus === 'ditolak'" class="inline-flex items-center gap-1.5 rounded-md bg-red-50 px-2 py-1 font-semibold text-status-danger">
+            <span class="inline-block h-2 w-2 rounded-full bg-status-danger"></span>
+            <span class="truncate">Belum tersimpan, hubungi pengawas</span>
           </span>
           <span v-else class="inline-flex items-center gap-1.5 rounded-md bg-red-50 px-2 py-1 font-semibold text-status-danger">
             <span class="inline-block h-2 w-2 rounded-full bg-status-danger"></span>
@@ -528,12 +616,22 @@ onUnmounted(() => {
           <label class="block text-xs font-semibold text-slate-500">Tuliskan jawaban lengkap Anda di bawah ini:</label>
           <textarea
             :value="(answers[currentSoal.soalId] as string) ?? ''"
+            @beforeinput="onEssayBeforeInput"
             @input="onEssayInput"
             rows="6"
             dir="auto"
+            translate="no"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            spellcheck="false"
+            data-gramm="false"
+            data-gramm_editor="false"
+            data-enable-grammarly="false"
             placeholder="Ketik uraian jawaban di sini..."
             class="input text-[16px] leading-relaxed p-3 select-text"
           ></textarea>
+          <p v-if="peringatanMasukan" class="text-xs font-semibold text-red-600" role="alert">{{ peringatanMasukan }}</p>
           <p class="text-[11px] text-slate-400 text-right">{{ String(answers[currentSoal.soalId] ?? '').length }} Karakter</p>
         </div>
       </div>
@@ -615,7 +713,7 @@ onUnmounted(() => {
         <div v-else class="rounded-xl bg-green-50 border border-green-200 p-3.5 text-xs text-green-800">Seluruh butir soal telah terjawab.</div>
         <div class="flex gap-2 pt-2">
           <button @click="showSubmitModal = false" class="btn-secondary flex-1 text-xs">Periksa Kembali</button>
-          <button @click="submitExam" :disabled="submitLoading" class="btn-primary flex-1 text-xs bg-emerald-600 hover:bg-emerald-700 font-bold">
+          <button @click="submitExam()" :disabled="submitLoading" class="btn-primary flex-1 text-xs bg-emerald-600 hover:bg-emerald-700 font-bold">
             {{ submitLoading ? 'Mengirim...' : 'Ya, Kumpulkan' }}
           </button>
         </div>
