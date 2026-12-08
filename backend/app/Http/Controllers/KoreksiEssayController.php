@@ -124,13 +124,10 @@ class KoreksiEssayController extends Controller
             return $this->error('VALIDATION_ERROR', 'Skor essay tidak boleh melebihi bobot maksimal soal.', 422);
         }
 
-        $nilai = DB::transaction(function () use ($jawabanId, $request, $skor): mixed {
+        $hasil = DB::transaction(function () use ($jawabanId, $request, $skor): array {
             $jawaban = JawabanSiswa::query()->whereKey($jawabanId)->lockForUpdate()->firstOrFail();
-            if ($jawaban->dikoreksi_oleh !== null) {
-                abort(response()->json([
-                    'error' => ['code' => 'INVALID_STATE', 'message' => 'Jawaban essay ini sudah dikoreksi.'],
-                ], 422));
-            }
+            $adalahEdit = $jawaban->dikoreksi_oleh !== null;
+            $skorLama = $jawaban->skor;
 
             $peserta = PesertaUjian::query()
                 ->whereKey($jawaban->peserta_ujian_id)
@@ -151,24 +148,28 @@ class KoreksiEssayController extends Controller
             $peserta->load('sesiRuang.jadwalUjian');
 
             $nilai = $this->penilaian->nilaiPeserta($peserta);
+            $meta = ['skor' => $skor, 'nilai_status' => $nilai->status];
+            if ($adalahEdit) {
+                $meta['skor_lama'] = $skorLama;
+            }
             $this->auditLog->record(
                 $request->user(),
-                'essay.dikoreksi',
+                $adalahEdit ? 'essay.diubah' : 'essay.dikoreksi',
                 'jawaban_siswa',
                 $jawabanId,
-                ['skor' => $skor, 'nilai_status' => $nilai->status],
+                $meta,
                 $request,
             );
 
-            return $nilai;
+            return ['nilai' => $nilai, 'edit' => $adalahEdit];
         });
 
         return response()->json([
-            'message' => 'Skor essay berhasil disimpan.',
+            'message' => $hasil['edit'] ? 'Skor essay berhasil diperbarui.' : 'Skor essay berhasil disimpan.',
             'data' => [
                 'jawaban_id' => $jawabanId,
                 'skor' => $skor,
-                'nilai_status' => $nilai->status,
+                'nilai_status' => $hasil['nilai']->status,
             ],
         ]);
     }

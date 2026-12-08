@@ -20,6 +20,7 @@ use App\Models\User;
 use App\Services\AuditLogService;
 use App\Services\OtorisasiCbtService;
 use App\Services\PengerjaanUjianService;
+use App\Services\PenilaianService;
 use App\Services\TokenUjianService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -32,6 +33,7 @@ class PengawasanController extends Controller
     public function __construct(
         private readonly AuditLogService $auditLog,
         private readonly OtorisasiCbtService $otorisasi,
+        private readonly PenilaianService $penilaian,
     ) {}
 
     public function lock(KunciUjianRequest $request): JsonResponse
@@ -216,12 +218,16 @@ class PengawasanController extends Controller
             ->values();
         $sesiIds = $serumpun->pluck('id')->all();
         app(PengerjaanUjianService::class)->submitKedaluwarsa($sesiIds);
-        $peserta = PesertaUjian::query()
-            ->with(['siswa.user', 'siswa.kelas', 'jawaban', 'sesiRuang.jadwalUjian.mapel'])
+        $pesertaList = PesertaUjian::query()
+            ->with(['siswa.user', 'siswa.kelas', 'jawaban', 'nilai', 'sesiRuang.jadwalUjian.mapel'])
             ->whereIn('sesi_ruang_id', $sesiIds)
             ->orderBy('id')
-            ->get()
-            ->map(fn (PesertaUjian $item): array => $this->barisMonitoring($item, $sesi->ruang?->nama, $item->sesiRuang?->sesi_ke));
+            ->get();
+        $konteksNilai = $this->penilaian->siapkanKonteksPenilaianJadwal(
+            $pesertaList->map(fn (PesertaUjian $p) => $p->sesiRuang?->jadwalUjian)->filter()
+        );
+        $peserta = $pesertaList
+            ->map(fn (PesertaUjian $item): array => $this->barisMonitoring($item, $sesi->ruang?->nama, $item->sesiRuang?->sesi_ke, $konteksNilai));
 
         return response()->json([
             'data' => [
@@ -294,14 +300,19 @@ class PengawasanController extends Controller
         $sesiKe = $boleh->mapWithKeys(fn (SesiRuang $sesi): array => [$sesi->id => $sesi->sesi_ke]);
         app(PengerjaanUjianService::class)->submitKedaluwarsa($boleh->pluck('id')->all());
 
-        return PesertaUjian::query()
-            ->with(['siswa.user', 'siswa.kelas', 'jawaban', 'sesiRuang.jadwalUjian.mapel'])
+        $pesertaList = PesertaUjian::query()
+            ->with(['siswa.user', 'siswa.kelas', 'jawaban', 'nilai', 'sesiRuang.jadwalUjian.mapel'])
             ->whereIn('sesi_ruang_id', $boleh->pluck('id'))
             ->when($ruangId, fn ($q, $id) => $q->whereHas('sesiRuang', fn ($s) => $s->where('ruang_id', $id)))
             ->when($kelasId, fn ($q, $id) => $q->whereHas('siswa', fn ($s) => $s->where('kelas_id', $id)))
             ->orderBy('id')
-            ->get()
-            ->map(fn (PesertaUjian $item): array => $this->barisMonitoring($item, $namaRuang[$item->sesi_ruang_id] ?? null, $sesiKe[$item->sesi_ruang_id] ?? null) + ['kelas_id' => $item->siswa?->kelas_id]);
+            ->get();
+        $konteksNilai = $this->penilaian->siapkanKonteksPenilaianJadwal(
+            $pesertaList->map(fn (PesertaUjian $p) => $p->sesiRuang?->jadwalUjian)->filter()
+        );
+
+        return $pesertaList
+            ->map(fn (PesertaUjian $item): array => $this->barisMonitoring($item, $namaRuang[$item->sesi_ruang_id] ?? null, $sesiKe[$item->sesi_ruang_id] ?? null, $konteksNilai) + ['kelas_id' => $item->siswa?->kelas_id]);
     }
 
     /**
@@ -333,15 +344,28 @@ class PengawasanController extends Controller
     }
 
     /**
+     * @param  array<int, array{soal: Collection<int, \App\Models\BankSoal>, bobot: array<int, string>}>  $konteksNilai
      * @return array<string, mixed>
      */
-    private function barisMonitoring(PesertaUjian $item, ?string $ruang, ?int $sesiKe = null): array
+    private function barisMonitoring(PesertaUjian $item, ?string $ruang, ?int $sesiKe = null, array $konteksNilai = []): array
     {
         $terjawab = $item->jawaban->filter(function ($jawaban): bool {
             $value = $jawaban->jawaban;
 
             return $value !== null && $value !== '' && $value !== [];
         })->count();
+
+        $status = $this->statusEfektif($item);
+        $nilaiSementara = null;
+        if ($status === 'selesai' && $item->nilai !== null) {
+            $nilaiSementara = (string) $item->nilai->nilai_akhir;
+        } elseif (in_array($status, ['mengerjakan', 'terkunci', 'selesai'], true)) {
+            $jadwalId = $item->sesiRuang?->jadwal_ujian_id;
+            $ctx = $jadwalId ? ($konteksNilai[$jadwalId] ?? null) : null;
+            $nilaiSementara = $ctx
+                ? $this->penilaian->hitungNilaiSementara($item, $ctx['soal'], $ctx['bobot'])
+                : '0.00';
+        }
 
         return [
             'id' => $item->id,
@@ -352,8 +376,9 @@ class PengawasanController extends Controller
             'ruang' => $ruang,
             'sesi_ke' => $sesiKe,
             'mapel' => $item->sesiRuang?->jadwalUjian?->mapel?->nama,
-            'status' => $this->statusEfektif($item),
+            'status' => $status,
             'terjawab' => $terjawab,
+            'nilai_sementara' => $nilaiSementara,
             'jumlah_kunci' => $item->jumlah_kunci,
             'sisa_detik' => $item->waktu_selesai
                 ? max(0, (int) Carbon::now()->diffInSeconds($item->waktu_selesai, false))

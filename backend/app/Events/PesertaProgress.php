@@ -17,6 +17,7 @@ class PesertaProgress implements ShouldBroadcast
         public int $sesiRuangId,
         public int $terjawab,
         public int $sisaDetik,
+        public ?string $nilaiSementara = null,
     ) {}
 
     public function broadcastOn(): array
@@ -35,6 +36,7 @@ class PesertaProgress implements ShouldBroadcast
             'peserta_id' => $this->pesertaId,
             'terjawab' => $this->terjawab,
             'sisa_detik' => $this->sisaDetik,
+            'nilai_sementara' => $this->nilaiSementara,
         ];
     }
 }

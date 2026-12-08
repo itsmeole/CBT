@@ -286,8 +286,14 @@ function pasangChannel(channel: any) {
       .listen('.PesertaSubmitted', (e: { peserta_id: number }) =>
         tangani(store.terapkan({ jenis: 'status', pesertaId: e.peserta_id, status: 'selesai' }))
       )
-      .listen('.PesertaProgress', (e: { peserta_id: number; terjawab: number; sisa_detik: number }) =>
-        tangani(store.terapkan({ jenis: 'progress', pesertaId: e.peserta_id, terjawab: e.terjawab, sisaDetik: e.sisa_detik }))
+      .listen('.PesertaProgress', (e: { peserta_id: number; terjawab: number; sisa_detik: number; nilai_sementara?: string | null }) =>
+        tangani(store.terapkan({
+          jenis: 'progress',
+          pesertaId: e.peserta_id,
+          terjawab: e.terjawab,
+          sisaDetik: e.sisa_detik,
+          nilaiSementara: e.nilai_sementara
+        }))
       )
       .listen('.LockThresholdReached', (e: { peserta_id: number; jumlah_kunci: number }) =>
         tangani(store.terapkan({ jenis: 'ambang', pesertaId: e.peserta_id, jumlahKunci: e.jumlah_kunci }))
@@ -306,6 +312,13 @@ function pasangChannel(channel: any) {
 }
 
 // ---------- Aksi ----------
+function formatNilaiSementara(nilai: string | null): string {
+  if (nilai === null || nilai === '') return '-'
+  const num = Number(nilai)
+  if (Number.isNaN(num)) return nilai
+  return Number.isInteger(num) ? String(num) : num.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
+}
+
 function mintaBukaKunci(p: PesertaMonitoring) {
   target.value = p
   alasan.value = ''
@@ -542,8 +555,11 @@ onUnmounted(() => {
             </div>
             <span class="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" :class="WARNA[p.status]">{{ LABEL_STATUS[p.status] }}</span>
           </div>
-          <div class="flex items-center justify-between text-xs text-slate-600">
-            <span>Terjawab: <strong>{{ p.terjawab }}</strong></span>
+          <div class="flex items-start justify-between text-xs text-slate-600">
+            <div class="space-y-0.5">
+              <div>Terjawab: <strong>{{ p.terjawab }}</strong></div>
+              <div>Nilai sementara: <strong class="font-mono text-slate-800">{{ formatNilaiSementara(p.nilaiSementara) }}</strong></div>
+            </div>
             <span>Sisa: <strong class="font-mono">{{ p.sisaDetik > 0 ? formatSisa(p.sisaDetik) : '-' }}</strong></span>
           </div>
           <p v-if="p.jumlahKunci > 0" class="text-xs font-semibold" :class="p.melebihiAmbang ? 'text-red-700' : 'text-amber-700'">

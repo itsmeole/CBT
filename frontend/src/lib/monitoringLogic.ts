@@ -8,6 +8,7 @@ export interface PesertaMonitoring {
   kelas: string
   status: PesertaStatus
   terjawab: number
+  nilaiSementara: string | null
   jumlahKunci: number
   sisaDetik: number
   /** True bila jumlah kunci mencapai/melebihi ambang (FR-FE-93). */
@@ -21,6 +22,7 @@ export interface PesertaMentah {
   kelas: string | null
   status: PesertaStatus
   terjawab: number
+  nilai_sementara?: string | number | null
   jumlah_kunci: number
   sisa_detik: number
 }
@@ -33,6 +35,7 @@ export function petakanPeserta(mentah: PesertaMentah[], ambang: number | null): 
     kelas: p.kelas ?? '-',
     status: p.status,
     terjawab: p.terjawab,
+    nilaiSementara: p.nilai_sementara !== undefined && p.nilai_sementara !== null ? String(p.nilai_sementara) : null,
     jumlahKunci: p.jumlah_kunci,
     sisaDetik: p.sisa_detik,
     melebihiAmbang: ambang !== null && p.jumlah_kunci >= ambang
@@ -56,7 +59,7 @@ export function urutkanPeserta(daftar: PesertaMonitoring[]): PesertaMonitoring[]
 
 export type EventSesi =
   | { jenis: 'status'; pesertaId: number; status: PesertaStatus }
-  | { jenis: 'progress'; pesertaId: number; terjawab: number; sisaDetik: number }
+  | { jenis: 'progress'; pesertaId: number; terjawab: number; sisaDetik: number; nilaiSementara?: string | null }
   | { jenis: 'kunci'; pesertaId: number; jumlahKunci: number }
   | { jenis: 'ambang'; pesertaId: number; jumlahKunci: number }
 
@@ -75,7 +78,12 @@ export function terapkanEvent(daftar: PesertaMonitoring[], event: EventSesi): Ha
         if (event.status === 'terkunci' && p.status !== 'terkunci') perluAlert = true
         return { ...p, status: event.status }
       case 'progress':
-        return { ...p, terjawab: event.terjawab, sisaDetik: event.sisaDetik }
+        return {
+          ...p,
+          terjawab: event.terjawab,
+          sisaDetik: event.sisaDetik,
+          nilaiSementara: event.nilaiSementara !== undefined ? event.nilaiSementara : p.nilaiSementara
+        }
       case 'kunci':
         perluAlert = true
         return { ...p, status: 'terkunci' as const, jumlahKunci: event.jumlahKunci }

@@ -246,6 +246,132 @@ class PenilaianService
     }
 
     /**
+     * Siapkan peta soal dan bobot per jadwal dalam jumlah query konstan (menghindari N+1 di monitoring).
+     *
+     * @param  iterable<JadwalUjian>  $jadwalList
+     * @return array<int, array{soal: \Illuminate\Support\Collection<int, BankSoal>, bobot: array<int, string>}>
+     */
+    public function siapkanKonteksPenilaianJadwal(iterable $jadwalList): array
+    {
+        $unik = [];
+        foreach ($jadwalList as $jadwal) {
+            if ($jadwal instanceof JadwalUjian) {
+                $unik[$jadwal->id] = $jadwal;
+            }
+        }
+
+        if ($unik === []) {
+            return [];
+        }
+
+        $soalIdsPerJadwal = [];
+        $semuaSoalIds = [];
+        $tanpaSnapshot = [];
+
+        foreach ($unik as $jadwalId => $jadwal) {
+            if (is_array($jadwal->soal_snapshot) && $jadwal->soal_snapshot !== []) {
+                $ids = array_map('intval', $jadwal->soal_snapshot);
+                $soalIdsPerJadwal[$jadwalId] = $ids;
+                foreach ($ids as $id) {
+                    $semuaSoalIds[$id] = true;
+                }
+            } else {
+                $tanpaSnapshot[] = $jadwal;
+            }
+        }
+
+        if ($tanpaSnapshot !== []) {
+            $paketIds = array_values(array_unique(array_filter(array_map(
+                fn (JadwalUjian $j): ?int => $j->paket_soal_id,
+                $tanpaSnapshot
+            ))));
+            $itemsByPaket = $paketIds !== []
+                ? DB::table('paket_soal_items')
+                    ->whereIn('paket_soal_id', $paketIds)
+                    ->get(['paket_soal_id', 'bank_soal_id'])
+                    ->groupBy('paket_soal_id')
+                : collect();
+
+            foreach ($tanpaSnapshot as $jadwal) {
+                $ids = $itemsByPaket->get($jadwal->paket_soal_id, collect())
+                    ->pluck('bank_soal_id')
+                    ->map(fn ($id): int => (int) $id)
+                    ->all();
+                $soalIdsPerJadwal[$jadwal->id] = $ids;
+                foreach ($ids as $id) {
+                    $semuaSoalIds[$id] = true;
+                }
+            }
+        }
+
+        $soalById = $semuaSoalIds !== []
+            ? BankSoal::query()
+                ->whereIn('id', array_keys($semuaSoalIds))
+                ->withCount('opsiSoal')
+                ->get()
+                ->keyBy('id')
+            : collect();
+
+        $konteks = [];
+        foreach ($unik as $jadwalId => $jadwal) {
+            $soalList = collect($soalIdsPerJadwal[$jadwalId] ?? [])
+                ->map(fn (int $id) => $soalById->get($id))
+                ->filter()
+                ->values();
+            $konteks[$jadwalId] = [
+                'soal' => $soalList,
+                'bobot' => $this->bobotPerSoal($jadwal, $soalList),
+            ];
+        }
+
+        return $konteks;
+    }
+
+    /**
+     * Hitung nilai sementara peserta secara read-only (tidak mengubah database) berdasarkan jawaban yang sudah masuk.
+     *
+     * @param  iterable<BankSoal>  $soalList
+     * @param  array<int, string>  $bobotPerSoal
+     */
+    public function hitungNilaiSementara(PesertaUjian $peserta, iterable $soalList, array $bobotPerSoal): string
+    {
+        $jawabanMap = $peserta->relationLoaded('jawaban')
+            ? $peserta->jawaban->keyBy('bank_soal_id')
+            : $peserta->jawaban()->get()->keyBy('bank_soal_id');
+
+        $totalSkor = 0;
+        $totalMaksimal = 0;
+
+        foreach ($soalList as $soal) {
+            $tipe = $soal->tipe;
+            $bobot = $bobotPerSoal[$soal->id] ?? '0.00';
+            $bobotSatuan = $this->keSatuanDesimal($bobot);
+            $totalMaksimal += $bobotSatuan;
+            $jawabanRecord = $jawabanMap->get($soal->id);
+
+            if ($tipe === 'essay') {
+                $skor = ($jawabanRecord && $jawabanRecord->dikoreksi_oleh !== null)
+                    ? $this->keSatuanDesimal($jawabanRecord->skor)
+                    : 0;
+            } else {
+                $skor = $this->keSatuanDesimal($this->hitungSkorSoal(
+                    $tipe,
+                    $jawabanRecord?->jawaban,
+                    $soal->kunci,
+                    $bobot,
+                    (int) ($soal->opsi_soal_count ?? 0)
+                ));
+            }
+
+            $totalSkor += $skor;
+        }
+
+        return $totalMaksimal > 0
+            ? $this->dariSatuanDesimal($this->hitungBagian($totalSkor * 10000, 1, $totalMaksimal))
+            : '0.00';
+    }
+
+    /**
      * Peserta yang tidak pernah memulai ujian (belum masuk atau hanya menunggu) dan sesinya sudah berakhir
      * dinilai 0 pada rekap, tanpa membuat catatan nilai. Mengembalikan null bila peserta tidak termasuk kelompok ini.
      *

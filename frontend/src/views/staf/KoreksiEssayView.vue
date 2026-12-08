@@ -29,6 +29,8 @@ const auth = useAuthStore()
 // Operator hanya melihat jawaban. Operator dan Superadmin melihat semua jawaban, termasuk yang sudah dikoreksi.
 const bolehMenilai = computed(() => auth.role !== 'operator')
 const lihatSemua = computed(() => auth.role === 'operator' || auth.role === 'superadmin')
+const tampilkanSudahDikoreksi = ref(false)
+const muatTermasukDikoreksi = computed(() => lihatSemua.value || tampilkanSudahDikoreksi.value)
 
 const jadwalId = ref<number | null>(null)
 const kelasId = ref<number | ''>('')
@@ -47,7 +49,7 @@ const dapatDinilai = computed(() => antrean.value.filter((i) => i.jawaban_id !==
 const menunggu = computed(() => dapatDinilai.value.filter((i) => !i.sudah_dikoreksi).length)
 const kosong = computed(() => antrean.value.length - dapatDinilai.value.length)
 const aktif = computed<ItemKoreksi | undefined>(() => dapatDinilai.value[indeks.value])
-const bisaMenilaiAktif = computed(() => bolehMenilai.value && !!aktif.value && !aktif.value.sudah_dikoreksi)
+const bisaMenilaiAktif = computed(() => bolehMenilai.value && !!aktif.value)
 const skorOk = computed(() => (aktif.value ? skorEssayValid(skorInput.value, aktif.value.skor_maksimal) : false))
 
 async function muatAntrean() {
@@ -59,7 +61,7 @@ async function muatAntrean() {
       params: {
         jadwal_id: jadwalId.value,
         ...(kelasId.value !== '' ? { kelas_id: kelasId.value } : {}),
-        ...(lihatSemua.value ? { termasuk_dikoreksi: 1 } : {})
+        ...(muatTermasukDikoreksi.value ? { termasuk_dikoreksi: 1 } : {})
       }
     })
     antrean.value = res.data.data ?? []
@@ -74,8 +76,14 @@ async function muatAntrean() {
 }
 
 function siapkanForm() {
-  skorInput.value = ''
-  catatan.value = ''
+  const item = aktif.value
+  if (item?.sudah_dikoreksi) {
+    skorInput.value = item.skor ?? ''
+    catatan.value = item.catatan ?? ''
+  } else {
+    skorInput.value = ''
+    catatan.value = ''
+  }
 }
 
 async function simpan() {
@@ -83,21 +91,25 @@ async function simpan() {
   if (!item || !skorOk.value || menyimpan.value) return
   menyimpan.value = true
   errorMessage.value = ''
+  const sudahSebelumnya = Boolean(item.sudah_dikoreksi)
   try {
+    const skorTersimpan = normalisasiSkor(skorInput.value)
+    const catatanTersimpan = catatan.value.trim() || null
     await apiClient.put(`/koreksi/essay/${item.jawaban_id}`, {
-      skor: normalisasiSkor(skorInput.value),
-      catatan: catatan.value.trim() || null
+      skor: skorTersimpan,
+      catatan: catatanTersimpan
     })
-    selesaiDikoreksi.value++
-    feedback.value = `Skor ${item.nama_siswa} tersimpan.`
-    if (lihatSemua.value) {
-      // Superadmin tetap melihat jawaban yang baru dikoreksi (ditandai sudah dikoreksi).
+    if (!sudahSebelumnya) selesaiDikoreksi.value++
+    feedback.value = sudahSebelumnya
+      ? `Skor ${item.nama_siswa} berhasil diperbarui.`
+      : `Skor ${item.nama_siswa} tersimpan.`
+    if (muatTermasukDikoreksi.value) {
       item.sudah_dikoreksi = true
-      item.skor = normalisasiSkor(skorInput.value)
-      item.catatan = catatan.value.trim() || null
-      if (indeks.value < dapatDinilai.value.length - 1) indeks.value++
+      item.skor = skorTersimpan
+      item.catatan = catatanTersimpan
+      if (!sudahSebelumnya && indeks.value < dapatDinilai.value.length - 1) indeks.value++
     } else {
-      // Guru: item yang sudah dikoreksi keluar dari antrean.
+      // Guru mode antrean: item yang baru dikoreksi keluar dari antrean menunggu.
       antrean.value = antrean.value.filter((i) => i.jawaban_id !== item.jawaban_id)
       if (indeks.value >= dapatDinilai.value.length) indeks.value = Math.max(0, dapatDinilai.value.length - 1)
     }
@@ -122,6 +134,11 @@ watch([jadwalId, kelasId], () => {
   feedback.value = ''
   void muatAntrean()
 })
+
+watch(tampilkanSudahDikoreksi, () => {
+  feedback.value = ''
+  void muatAntrean()
+})
 </script>
 
 <template>
@@ -140,9 +157,13 @@ watch([jadwalId, kelasId], () => {
       <FilterJadwal v-model:jadwal-id="jadwalId" v-model:kelas-id="kelasId" @error="errorMessage = $event">
         <template #ringkasan>
           <span class="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-800">Antrean: <strong>{{ menunggu }}</strong> jawaban menunggu</span>
-          <span v-if="lihatSemua" class="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-700">Total jawaban: <strong>{{ dapatDinilai.length }}</strong></span>
+          <span v-if="muatTermasukDikoreksi" class="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-700">Total jawaban: <strong>{{ dapatDinilai.length }}</strong></span>
           <span v-if="bolehMenilai" class="rounded-full bg-emerald-100 px-2.5 py-1 font-semibold text-emerald-800">Dikoreksi sesi ini: <strong>{{ selesaiDikoreksi }}</strong></span>
           <span v-if="kosong > 0" class="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-700">{{ kosong }} jawaban kosong dinilai 0 otomatis</span>
+          <label v-if="!lihatSemua" class="ml-auto flex cursor-pointer items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+            <input v-model="tampilkanSudahDikoreksi" type="checkbox" class="h-3.5 w-3.5 rounded border-slate-300 text-brand-600" />
+            Tampilkan yang sudah dikoreksi
+          </label>
         </template>
       </FilterJadwal>
 
@@ -173,6 +194,9 @@ watch([jadwalId, kelasId], () => {
           <div class="min-h-24 whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-800" dir="auto">{{ teksPanduan(aktif.jawaban) }}</div>
 
           <template v-if="bisaMenilaiAktif">
+            <div v-if="aktif.sudah_dikoreksi" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+              Sudah dikoreksi (skor saat ini: <strong>{{ aktif.skor }}</strong> dari {{ aktif.skor_maksimal }}). Anda dapat mengubah skor lalu klik <strong>Perbarui Skor</strong>.
+            </div>
             <label class="block text-xs font-semibold text-slate-600">
               Skor (0 - {{ aktif.skor_maksimal }})
               <input v-model="skorInput" inputmode="decimal" class="input mt-1" placeholder="mis. 7,5" :aria-invalid="skorInput !== '' && !skorOk" @keyup.enter="simpan" />
@@ -185,8 +209,8 @@ watch([jadwalId, kelasId], () => {
 
             <div class="flex gap-2">
               <button class="btn-secondary !min-h-touch" :disabled="indeks === 0" @click="pindah(-1)">Sebelumnya</button>
-              <button class="btn-secondary !min-h-touch" :disabled="indeks >= dapatDinilai.length - 1" @click="pindah(1)">Lewati</button>
-              <button class="btn-primary flex-1" :disabled="!skorOk || menyimpan" @click="simpan">{{ menyimpan ? 'Menyimpan...' : 'Simpan Skor' }}</button>
+              <button class="btn-secondary !min-h-touch" :disabled="indeks >= dapatDinilai.length - 1" @click="pindah(1)">{{ aktif.sudah_dikoreksi ? 'Berikutnya' : 'Lewati' }}</button>
+              <button class="btn-primary flex-1" :disabled="!skorOk || menyimpan" @click="simpan">{{ menyimpan ? 'Menyimpan...' : (aktif.sudah_dikoreksi ? 'Perbarui Skor' : 'Simpan Skor') }}</button>
             </div>
           </template>
 

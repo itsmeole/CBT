@@ -490,13 +490,22 @@ class UjianController extends Controller
         $peserta->refresh();
         $batasProgress = now()->addSeconds(10);
         if (Cache::add('cbt:progress:'.$peserta->id, true, $batasProgress)) {
-            $terjawab = $peserta->jawaban()->get()->filter(function (JawabanSiswa $jawaban): bool {
+            $peserta->loadMissing(['jawaban', 'sesiRuang.jadwalUjian']);
+            $terjawab = $peserta->jawaban->filter(function (JawabanSiswa $jawaban): bool {
                 return $jawaban->jawaban !== null && $jawaban->jawaban !== '' && $jawaban->jawaban !== [];
             })->count();
             $sisaDetik = $peserta->waktu_selesai
                 ? max(0, (int) Carbon::now()->diffInSeconds($peserta->waktu_selesai, false))
                 : 0;
-            event(new PesertaProgress($peserta->id, $peserta->sesi_ruang_id, $terjawab, $sisaDetik));
+            $nilaiSementara = null;
+            $jadwal = $peserta->sesiRuang?->jadwalUjian;
+            if ($jadwal) {
+                $penilaian = app(PenilaianService::class);
+                $konteks = $penilaian->siapkanKonteksPenilaianJadwal([$jadwal]);
+                $ctx = $konteks[$jadwal->id] ?? null;
+                $nilaiSementara = $ctx ? $penilaian->hitungNilaiSementara($peserta, $ctx['soal'], $ctx['bobot']) : null;
+            }
+            event(new PesertaProgress($peserta->id, $peserta->sesi_ruang_id, $terjawab, $sisaDetik, $nilaiSementara));
         }
 
         return response()->json([
