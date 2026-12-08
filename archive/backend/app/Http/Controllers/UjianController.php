@@ -263,6 +263,7 @@ class UjianController extends Controller
                 'waktu_mulai' => $peserta->waktu_mulai?->toIso8601String(),
                 'waktu_selesai' => $peserta->waktu_selesai?->toIso8601String(),
                 'waktu_selesai_ms' => $peserta->waktu_selesai ? $peserta->waktu_selesai->timestamp * 1000 : null,
+                'waktu_server_ms' => Carbon::now()->getTimestampMs(),
                 'sisa_detik' => $sisaDetik,
                 'jumlah_soal' => is_array($peserta->urutan_soal) ? count($peserta->urutan_soal) : 0,
                 'jawaban_tersimpan' => $jawabanMap,
@@ -276,7 +277,7 @@ class UjianController extends Controller
      * berakhir, lalu ujian yang waktunya habis tetapi belum ditutup. Ruang tunggu dari sesi yang sudah berakhir
      * (tidak pernah dimulai) diabaikan agar tidak menutupi ujian lain, kapan pun baris pesertanya dibuat.
      */
-    private function pesertaSaatIni(int $siswaId): ?PesertaUjian
+    private function pesertaSaatIni(int $siswaId, array $statuses = ['menunggu', 'mengerjakan', 'terkunci']): ?PesertaUjian
     {
         $layanan = app(PengerjaanUjianService::class);
         $peringkat = function (PesertaUjian $p) use ($layanan): ?int {
@@ -290,7 +291,7 @@ class UjianController extends Controller
 
         return PesertaUjian::with(['sesiRuang.jadwalUjian.mapel', 'sesiRuang.ruang'])
             ->where('siswa_id', $siswaId)
-            ->whereIn('status', ['menunggu', 'mengerjakan', 'terkunci'])
+            ->whereIn('status', $statuses)
             ->latest('updated_at')
             ->latest('id')
             ->get()
@@ -306,10 +307,7 @@ class UjianController extends Controller
     public function getSoal(Request $request): JsonResponse
     {
         $siswa = $request->user()->siswa;
-        $peserta = PesertaUjian::where('siswa_id', $siswa?->id)
-            ->where('status', 'mengerjakan')
-            ->latest('id')
-            ->first();
+        $peserta = $this->pesertaSaatIni((int) $siswa?->id, ['mengerjakan']);
 
         if (! $peserta) {
             return response()->json(['error' => ['code' => 'NOT_STARTED', 'message' => 'Ujian belum dimulai atau Anda sedang tidak dalam status mengerjakan.']], 403);
@@ -623,17 +621,28 @@ class UjianController extends Controller
      */
     public function submit(Request $request): JsonResponse
     {
-        $siswa = $request->user()->siswa;
-        $peserta = PesertaUjian::where('siswa_id', $siswa?->id)
-            ->whereIn('status', ['mengerjakan', 'terkunci'])
-            ->latest('id')
-            ->first();
+        $validated = $request->validate([
+            'alasan' => ['nullable', 'string', 'in:waktu_habis'],
+            'peserta_id' => ['nullable', 'integer'],
+        ]);
+        $siswaId = (int) $request->user()->siswa?->id;
+        $berjalan = ['mengerjakan', 'terkunci'];
+        $peserta = isset($validated['peserta_id'])
+            ? PesertaUjian::where('siswa_id', $siswaId)->whereIn('status', $berjalan)->find($validated['peserta_id'])
+            : $this->pesertaSaatIni($siswaId, $berjalan);
 
         if (! $peserta) {
             return response()->json(['error' => ['code' => 'ALREADY_SUBMITTED', 'message' => 'Ujian sudah diselesaikan.']], 422);
         }
 
-        $this->prosesSubmit($peserta, false, $request);
+        $waktuHabis = isset($validated['alasan']);
+
+        // Hitung mundur di perangkat bisa meleset; pengiriman otomatis hanya diterima bila waktu di server memang habis.
+        if ($waktuHabis && $peserta->waktu_selesai && Carbon::now()->addSeconds(5)->lessThan($peserta->waktu_selesai)) {
+            return response()->json(['error' => ['code' => 'WAKTU_BELUM_HABIS', 'message' => 'Waktu ujian masih tersisa.']], 409);
+        }
+
+        $this->prosesSubmit($peserta, $waktuHabis, $request);
 
         // Siswa HANYA menerima pesan selesai tanpa nilai / skor / pembahasan (FR-BE-69)
         return response()->json([
